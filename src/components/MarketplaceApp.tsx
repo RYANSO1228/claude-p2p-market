@@ -64,13 +64,15 @@ export default function MarketplaceApp() {
 
   // Sell form state
   const [sellTier, setSellTier] = useState<ClaudeTier>("Claude Pro");
-  const [sellPlan, setSellPlan] = useState("Claude Pro 月卡 · 美国独享纯净号");
+  const [sellPlan, setSellPlan] = useState("Claude Pro 月卡 · 独享纯净号");
   const [sellRegion, setSellRegion] = useState("US 🇺🇸");
   const [sellPrice, setSellPrice] = useState("15");
   const [sellExpiry, setSellExpiry] = useState("2027-01-10");
   const [sellDelivery, setSellDelivery] = useState<"original_email" | "password_only">(
     "original_email"
   );
+  const [sellNickname, setSellNickname] = useState("");
+  const [sellTelegram, setSellTelegram] = useState("");
 
   const t = DICT[lang];
 
@@ -174,6 +176,10 @@ export default function MarketplaceApp() {
 
   const handlePublishListing = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!walletAddress) {
+      showToast(lang === "zh" ? "请先连接钱包后再上架！" : "Please connect your wallet first!");
+      return;
+    }
     const price = parseFloat(sellPrice);
     if (isNaN(price) || price <= 0) return;
 
@@ -185,8 +191,9 @@ export default function MarketplaceApp() {
       expiryDate: sellExpiry,
       deliveryType: sellDelivery,
       warranty: "first_login_only" as const,
-      sellerAddress: walletAddress || "0x88A...3F12",
-      sellerName: "You_Seller",
+      sellerAddress: walletAddress,
+      sellerName: sellNickname.trim() || `Seller_${walletAddress.slice(2, 6)}`,
+      sellerTelegram: sellTelegram.trim(),
     };
 
     let createdListing: Listing | null = null;
@@ -606,7 +613,67 @@ export default function MarketplaceApp() {
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-[#6e6e73]">{t.sellDesc}</p>
 
+            {!walletAddress ? (
+              <div className="mt-6 rounded-2xl liquid-tile p-8 text-center">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0071e3] shadow-sm">
+                  <Wallet className="h-6 w-6" />
+                </div>
+                <h3 className="text-base font-semibold text-[#1d1d1f]">
+                  {lang === "zh"
+                    ? "请先连接你的 USDT 收款钱包"
+                    : "Connect Your USDT Wallet to List"}
+                </h3>
+                <p className="mt-1.5 text-sm text-[#6e6e73]">
+                  {lang === "zh"
+                    ? "钱包地址将作为你的卖家身份与自动收款地址（首月 0% 手续费，成交 100% 自动打入该钱包）。"
+                    : "Your wallet serves as your seller ID and automatic USDT payout address (0% fee during launch month)."}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleConnectWallet}
+                  className="mt-5 inline-flex items-center gap-2 rounded-full liquid-btn-primary px-6 py-2.5 text-sm font-medium text-white"
+                >
+                  <Wallet className="h-4 w-4" />
+                  {t.connectWallet}
+                </button>
+              </div>
+            ) : (
             <form onSubmit={handlePublishListing} className="mt-6 space-y-4 text-sm">
+              <div className="flex items-center justify-between rounded-xl bg-white/70 border border-white px-3.5 py-2 text-xs">
+                <span className="text-[#6e6e73]">
+                  {lang === "zh" ? "当前收款钱包（已登录）" : "Connected Payout Wallet"}
+                </span>
+                <span className="font-mono font-semibold text-[#1b5e20]">{walletAddress}</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3.5">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
+                    {lang === "zh" ? "卖家昵称" : "Seller Nickname"}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder={lang === "zh" ? "如：Alex_US" : "e.g. Alex_US"}
+                    value={sellNickname}
+                    onChange={(e) => setSellNickname(e.target.value)}
+                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
+                    {lang === "zh" ? "Telegram（方便发货联系）" : "Telegram Handle"}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="@username"
+                    value={sellTelegram}
+                    onChange={(e) => setSellTelegram(e.target.value)}
+                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
+                  />
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-3.5">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
@@ -714,11 +781,12 @@ export default function MarketplaceApp() {
 
               <button
                 type="submit"
-                className="mt-2 w-full rounded-full bg-[#0071e3] py-3 text-sm font-medium text-white hover:bg-[#0077ed] transition"
+                className="mt-2 w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
               >
                 {t.publishBtn}
               </button>
             </form>
+            )}
           </div>
         )}
 

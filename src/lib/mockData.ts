@@ -17,6 +17,7 @@ export interface Listing {
   warranty: "first_login_only";
   sellerAddress: string;
   sellerName: string;
+  sellerTelegram?: string;
   sellerRating: number;
   sellerDeals: number;
   verifiedSeller: boolean;
