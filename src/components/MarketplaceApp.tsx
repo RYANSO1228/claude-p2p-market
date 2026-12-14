@@ -69,6 +69,8 @@ export default function MarketplaceApp() {
   const [agreedRules, setAgreedRules] = useState(false);
   const [txPending, setTxPending] = useState(false);
   const [showAntiBanGuide, setShowAntiBanGuide] = useState(false);
+  const [showWalletModal, setShowWalletModal] = useState(false);
+  const [manualWalletInput, setManualWalletInput] = useState("");
   const [viewingSeller, setViewingSeller] = useState<Listing | null>(null);
 
   // Orders state
@@ -112,12 +114,17 @@ export default function MarketplaceApp() {
   };
 
   const handleConnectWallet = async () => {
+    setShowWalletModal(true);
+  };
+
+  const connectInjectedWallet = async () => {
     if (typeof window !== "undefined" && window.ethereum) {
       try {
         await ensureTargetNetwork();
         const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
         if (accounts && accounts[0]) {
           setWalletAddress(accounts[0]);
+          setShowWalletModal(false);
           showToast(
             lang === "zh"
               ? `已连接 BSC 钱包: ${shortAddr(accounts[0])}`
@@ -134,8 +141,27 @@ export default function MarketplaceApp() {
     }
     showToast(
       lang === "zh"
-        ? "未检测到浏览器钱包，请先安装 MetaMask / OKX / 币安钱包插件"
-        : "No Web3 wallet detected. Please install MetaMask / OKX / Binance Wallet."
+        ? "当前浏览器未装插件，请用下方【手机扫码】或【粘贴 BSC 地址】"
+        : "No browser extension found. Scan QR with mobile wallet or paste BSC address below."
+    );
+  };
+
+  const connectManualAddress = () => {
+    const addr = manualWalletInput.trim();
+    if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+      showToast(
+        lang === "zh"
+          ? "请输入有效的 BSC 钱包地址（0x 开头，共 42 位）"
+          : "Please enter a valid 42-char BSC address starting with 0x"
+      );
+      return;
+    }
+    setWalletAddress(addr);
+    setShowWalletModal(false);
+    showToast(
+      lang === "zh"
+        ? `已绑定收款地址: ${shortAddr(addr)}（可直接上架账号）`
+        : `Bound payout address: ${shortAddr(addr)}`
     );
   };
 
@@ -1336,6 +1362,92 @@ export default function MarketplaceApp() {
           </div>
         </section>
       </main>
+
+      {/* 3-in-1 Connect Wallet Modal (Extension + Mobile QR + Manual BSC Address) */}
+      {showWalletModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-[32px] liquid-glass-strong p-7 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+                {lang === "zh" ? "连接 BSC 钱包" : "Connect BSC Wallet"}
+              </h3>
+              <button
+                onClick={() => setShowWalletModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Option 1: Mobile Wallet QR Code */}
+            <div className="mt-5 rounded-2xl liquid-tile p-5 text-center">
+              <div className="text-sm font-semibold text-[#1d1d1f]">
+                {lang === "zh"
+                  ? "方式 1：手机钱包扫码直接打开（推荐）"
+                  : "Option 1: Scan with Mobile Wallet (Recommended)"}
+              </div>
+              <p className="mt-1 text-xs text-[#6e6e73]">
+                {lang === "zh"
+                  ? "打开手机 OKX / 币安 / MetaMask / Trust 钱包，扫一扫即可在钱包内直连锁 U 下单"
+                  : "Scan using OKX, Binance, MetaMask, or Trust Wallet app to open & trade directly"}
+              </p>
+              <div className="mt-4 flex justify-center">
+                <div className="rounded-2xl bg-white p-3 shadow-sm border border-black/[0.06]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=168x168&data=${encodeURIComponent(
+                      typeof window !== "undefined"
+                        ? window.location.href
+                        : "https://claude-p2p-market.vercel.app/"
+                    )}`}
+                    alt="Scan with mobile wallet"
+                    width={168}
+                    height={168}
+                    className="rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Option 2: Desktop Browser Extension */}
+            <button
+              type="button"
+              onClick={connectInjectedWallet}
+              className="mt-3.5 w-full flex items-center justify-center gap-2 rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
+            >
+              <Wallet className="h-4 w-4" />
+              {lang === "zh"
+                ? "方式 2：连接电脑浏览器插件 (MetaMask / OKX)"
+                : "Option 2: Browser Extension (MetaMask / OKX)"}
+            </button>
+
+            {/* Option 3: Paste BSC Address (for Sellers to list quickly) */}
+            <div className="mt-4 rounded-2xl liquid-tile p-4">
+              <div className="text-xs font-semibold text-[#1d1d1f]">
+                {lang === "zh"
+                  ? "方式 3：卖家直接粘贴 BSC 收款地址（免装插件快速上架）"
+                  : "Option 3: Paste BSC Payout Address (Quick Seller Listing)"}
+              </div>
+              <div className="mt-2.5 flex gap-2">
+                <input
+                  type="text"
+                  placeholder="0x..."
+                  value={manualWalletInput}
+                  onChange={(e) => setManualWalletInput(e.target.value)}
+                  className="flex-1 rounded-full border border-black/[0.1] bg-white px-3.5 py-2 text-xs font-mono text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={connectManualAddress}
+                  className="rounded-full bg-[#1d1d1f] px-4 py-2 text-xs font-medium text-white hover:bg-black transition shrink-0"
+                >
+                  {lang === "zh" ? "绑定" : "Bind"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Seller Profile Modal */}
       {viewingSeller && (
