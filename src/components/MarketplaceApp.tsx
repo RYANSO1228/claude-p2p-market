@@ -318,7 +318,8 @@ export default function MarketplaceApp() {
       <main className="mx-auto max-w-6xl px-5 py-12">
         {/* Apple-style Minimalist Hero */}
         <section className="mx-auto max-w-3xl text-center mb-10">
-          <div className="mb-4 inline-flex items-center rounded-full liquid-glass px-4 py-1.5 text-sm font-medium text-[#424245]">
+          <div className="mb-4 inline-flex items-center gap-1.5 rounded-full liquid-glass px-4 py-1.5 text-sm font-semibold text-[#1b5e20]">
+            <ShieldCheck className="h-4 w-4 text-[#1b5e20]" />
             {t.heroBadge}
           </div>
           <h1 className="text-4xl font-semibold tracking-tight text-[#1d1d1f] sm:text-5xl leading-[1.15]">
@@ -327,6 +328,66 @@ export default function MarketplaceApp() {
           <p className="mt-4 text-base leading-relaxed text-[#515154] sm:text-xl">
             {t.heroDesc}
           </p>
+        </section>
+
+        {/* Security-First Highlight Strip */}
+        <section className="mb-10 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              icon: Lock,
+              color: "text-[#0071e3] bg-[#e3f2fd]",
+              title: lang === "zh" ? "平台 0 托管资金" : "0% Platform Custody",
+              desc:
+                lang === "zh"
+                  ? "USDT 全程锁在链上合约，无管理员提币后门，杜绝跑路。"
+                  : "USDT locked on-chain with zero admin backdoors.",
+            },
+            {
+              icon: ShieldCheck,
+              color: "text-[#1b5e20] bg-[#e8f5e9]",
+              title: lang === "zh" ? "不发货 24h 自助退" : "24h Auto-Refund",
+              desc:
+                lang === "zh"
+                  ? "卖家超时未发货，买家可直接在合约自助 100% 退回 USDT。"
+                  : "Self-refund 100% on-chain if seller fails to deliver in 24h.",
+            },
+            {
+              icon: Clock,
+              color: "text-[#7b1fa2] bg-[#f3e5f5]",
+              title: lang === "zh" ? "确认秒到 · 最晚 60 分" : "Instant or 60m Payout",
+              desc:
+                lang === "zh"
+                  ? "登录即完成交付，点确认立刻到账，最晚 60 分钟自动放款。"
+                  : "Instant payout on confirm, or auto-release in 60m max.",
+            },
+            {
+              icon: Scale,
+              color: "text-[#e65100] bg-[#fff3e0]",
+              title: lang === "zh" ? "录屏 30 秒极速仲裁" : "30s Video Arbitration",
+              desc:
+                lang === "zh"
+                  ? "一镜到底首登录屏为唯一凭证，非黑即白，防假号防白嫖。"
+                  : "Uncut first-login video proof stops both fake accounts & chargebacks.",
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.title}
+                className="flex items-start gap-3.5 rounded-[24px] liquid-glass p-5"
+              >
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${item.color}`}
+                >
+                  <Icon className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold text-[#1d1d1f]">{item.title}</div>
+                  <div className="mt-1 text-xs leading-relaxed text-[#515154]">{item.desc}</div>
+                </div>
+              </div>
+            );
+          })}
         </section>
 
         {/* Visual 4-Step Trading Flow Diagram (Liquid Glass) */}
