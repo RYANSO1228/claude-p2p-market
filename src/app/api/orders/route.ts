@@ -8,7 +8,8 @@ import {
 import { EscrowOrder } from "@/lib/mockData";
 
 export async function GET() {
-  return NextResponse.json({ orders: getOrders() });
+  const orders = await getOrders();
+  return NextResponse.json({ orders });
 }
 
 export async function POST(request: Request) {
@@ -24,9 +25,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Missing listing or buyerAddress" }, { status: 400 });
     }
 
-    const existing = getOrders();
-    const newOrder: EscrowOrder = {
-      id: existing.length + 1,
+    const saved = await addOrder({
       onChainOrderId: body.onChainOrderId,
       listing: body.listing,
       buyerAddress: body.buyerAddress,
@@ -38,14 +37,13 @@ export async function POST(request: Request) {
         `0x${Math.random().toString(16).slice(2, 12)}...${Math.random()
           .toString(16)
           .slice(2, 6)}`,
-    };
+    });
 
-    addOrder(newOrder);
     await notifyTelegram(
-      `💰 [ClaudeHub 新担保订单 #${newOrder.id}]\n商品: ${newOrder.listing.planName}\n金额: ${newOrder.amountUsdt} USDT\n买家: ${newOrder.buyerAddress}\n状态: 已锁 U 待发货`
+      `💰 [ClaudeHub 新担保订单 #${saved.id}]\n商品: ${saved.listing.planName}\n金额: ${saved.amountUsdt} USDT\n买家: ${saved.buyerAddress}\nTxHash: ${saved.txHash}`
     );
 
-    return NextResponse.json({ order: newOrder }, { status: 201 });
+    return NextResponse.json({ order: saved }, { status: 201 });
   } catch {
     return NextResponse.json({ error: "Failed to create order" }, { status: 500 });
   }
@@ -62,7 +60,7 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "Missing order id or patch" }, { status: 400 });
     }
 
-    const updated = updateOrderById(body.id, body.patch);
+    const updated = await updateOrderById(body.id, body.patch);
     if (!updated) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
@@ -72,9 +70,8 @@ export async function PATCH(request: Request) {
         `⚠️ [ClaudeHub 争议仲裁提醒 #${updated.id}]\n买家已提交录屏发起争议！\n金额: ${updated.amountUsdt} USDT\n录屏链接: ${updated.disputeEvidenceUrl || "未提供"}`
       );
     } else if (body.patch.status === "Completed") {
-      const fee = (updated.amountUsdt * 0.05).toFixed(2);
       await notifyTelegram(
-        `✅ [ClaudeHub 订单成交 #${updated.id}]\n金额: ${updated.amountUsdt} USDT\n平台自动分账手续费: ${fee} USDT`
+        `✅ [ClaudeHub 订单成交 #${updated.id}]\n金额: ${updated.amountUsdt} USDT\n状态: 已完成链上结算`
       );
     }
 

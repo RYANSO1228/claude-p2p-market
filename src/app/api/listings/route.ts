@@ -3,7 +3,8 @@ import { addListing, getListings, notifyTelegram } from "@/lib/store";
 import { Listing } from "@/lib/mockData";
 
 export async function GET() {
-  return NextResponse.json({ listings: getListings() });
+  const listings = await getListings();
+  return NextResponse.json({ listings });
 }
 
 export async function POST(request: Request) {
@@ -13,9 +14,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid listing fields" }, { status: 400 });
     }
 
-    const current = getListings();
     const newListing: Listing = {
-      id: `CLD-${1006 + current.length}`,
+      id: `CLD-${Date.now().toString().slice(-6)}`,
       tier: body.tier,
       planName: body.planName.trim(),
       region: body.region || "US 🇺🇸",
@@ -30,16 +30,16 @@ export async function POST(request: Request) {
       sellerRating: 5.0,
       sellerDeals: 1,
       verifiedSeller: true,
-      createdAt: "Just now",
+      createdAt: new Date().toISOString(),
       expiresInDays: 7,
     };
 
-    addListing(newListing);
+    const saved = await addListing(newListing);
     await notifyTelegram(
-      `🆕 [ClaudeHub 新账号上架]\n套餐: ${newListing.tier} (${newListing.region})\n标题: ${newListing.planName}\n售价: ${newListing.priceUsdt} USDT\n卖家: ${newListing.sellerName} (${newListing.sellerAddress})\nTelegram: ${newListing.sellerTelegram || "未填写"}`
+      `🆕 [ClaudeHub 新账号上架]\n套餐: ${saved.tier} (${saved.region})\n标题: ${saved.planName}\n售价: ${saved.priceUsdt} USDT\n卖家: ${saved.sellerName} (${saved.sellerAddress})\nTelegram: ${saved.sellerTelegram || "未填写"}`
     );
 
-    return NextResponse.json({ listing: newListing }, { status: 201 });
+    return NextResponse.json({ listing: saved }, { status: 201 });
   } catch {
     return NextResponse.json({ error: "Failed to create listing" }, { status: 500 });
   }
