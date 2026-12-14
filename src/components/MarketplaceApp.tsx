@@ -30,6 +30,7 @@ import {
 import {
   ESCROW_BSCSCAN_URL,
   ESCROW_CONTRACT_ADDRESS,
+  connectWalletConnect,
   ensureTargetNetwork,
   onChainConfirmDelivery,
   onChainCreateOrder,
@@ -1379,53 +1380,46 @@ export default function MarketplaceApp() {
               </button>
             </div>
 
-            {/* Option 1: Mobile Wallet QR Code */}
+            {/* Option 1: Official WalletConnect Direct QR Scan */}
             <div className="mt-5 rounded-2xl liquid-tile p-5 text-center">
               <div className="text-sm font-semibold text-[#1d1d1f]">
                 {lang === "zh"
-                  ? "方式 1：手机钱包扫码直接打开（推荐）"
-                  : "Option 1: Scan with Mobile Wallet (Recommended)"}
+                  ? "方式 1：手机钱包直接扫码连接（WalletConnect）"
+                  : "Option 1: Scan Directly with Mobile Wallet (WalletConnect)"}
               </div>
               <p className="mt-1 text-xs text-[#6e6e73]">
                 {lang === "zh"
-                  ? "打开手机 OKX / 币安 / MetaMask / Trust 钱包，扫一扫即可在钱包内直连锁 U 下单"
-                  : "Scan using OKX, Binance, MetaMask, or Trust Wallet app to open & trade directly"}
+                  ? "支持手机 币安 / OKX / MetaMask / Trust 钱包直接扫一扫连接 BSC 主网付款"
+                  : "Scan directly with Binance, OKX, MetaMask, or Trust Wallet on BSC"}
               </p>
-              <div className="mt-4 flex justify-center">
-                <div className="rounded-2xl bg-white p-3 shadow-sm border border-black/[0.06]">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=168x168&data=${encodeURIComponent(
-                      typeof window !== "undefined"
-                        ? window.location.href
-                        : "https://claude-p2p-market.vercel.app/"
-                    )}`}
-                    alt="Scan with mobile wallet"
-                    width={168}
-                    height={168}
-                    className="rounded-lg"
-                  />
-                </div>
-              </div>
               <button
                 type="button"
-                onClick={() => {
-                  const url =
-                    typeof window !== "undefined"
-                      ? window.location.href
-                      : "https://claude-p2p-market.vercel.app/";
-                  navigator.clipboard?.writeText(url);
-                  showToast(
-                    lang === "zh"
-                      ? "已复制网址！打开币安/OKX 钱包【发现】粘贴访问即可"
-                      : "URL copied! Paste in Binance/OKX Wallet Discover browser"
-                  );
+                onClick={async () => {
+                  try {
+                    setShowWalletModal(false);
+                    showToast(
+                      lang === "zh"
+                        ? "正在打开 WalletConnect 二维码..."
+                        : "Opening WalletConnect QR code..."
+                    );
+                    const addr = await connectWalletConnect();
+                    setWalletAddress(addr);
+                    showToast(
+                      lang === "zh"
+                        ? `✅ 手机钱包已直连: ${shortAddr(addr)}`
+                        : `✅ Mobile wallet connected: ${shortAddr(addr)}`
+                    );
+                  } catch {
+                    showToast(
+                      lang === "zh" ? "扫码连接已取消" : "WalletConnect cancelled"
+                    );
+                  }
                 }}
-                className="mt-3.5 rounded-full bg-white border border-black/[0.08] px-4 py-1.5 text-xs font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] transition"
+                className="mt-4 w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
               >
                 {lang === "zh"
-                  ? "📋 一键复制网址（币安钱包点【发现】粘贴打开）"
-                  : "📋 Copy URL (Paste in Binance Wallet Discover)"}
+                  ? "📱 弹出扫码二维码（币安 / OKX / MetaMask 直接扫）"
+                  : "📱 Show WalletConnect QR Code"}
               </button>
             </div>
 

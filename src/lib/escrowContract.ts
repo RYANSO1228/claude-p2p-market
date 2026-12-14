@@ -1,8 +1,9 @@
-import { BrowserProvider, Contract, parseUnits, isAddress } from "ethers";
+import { BrowserProvider, Contract, parseUnits, isAddress, Eip1193Provider } from "ethers";
 
 // On-chain configuration for AIAccountEscrow (BSC Mainnet)
 export const TARGET_CHAIN = {
   chainId: process.env.NEXT_PUBLIC_CHAIN_ID || "0x38", // BSC Mainnet (56)
+  chainIdNum: 56,
   chainName: process.env.NEXT_PUBLIC_CHAIN_NAME || "BNB Smart Chain",
   rpcUrls: [process.env.NEXT_PUBLIC_RPC_URL || "https://bsc-dataseed.binance.org/"],
   blockExplorerUrls: [process.env.NEXT_PUBLIC_EXPLORER_URL || "https://bscscan.com"],
@@ -12,6 +13,10 @@ export const TARGET_CHAIN = {
     decimals: 18,
   },
 };
+
+export const WALLETCONNECT_PROJECT_ID =
+  process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ||
+  "7260edf5ff74bb456b8c98b6818e29f0";
 
 export const USDT_CONTRACT_ADDRESS =
   process.env.NEXT_PUBLIC_USDT_ADDRESS ||
@@ -40,7 +45,35 @@ export const ERC20_ABI = [
   "function balanceOf(address account) external view returns (uint256)",
 ];
 
+let activeExternalProvider: Eip1193Provider | null = null;
+
+export async function connectWalletConnect(): Promise<string> {
+  const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
+  const wcProvider = await EthereumProvider.init({
+    projectId: WALLETCONNECT_PROJECT_ID,
+    chains: [TARGET_CHAIN.chainIdNum],
+    showQrModal: true,
+    rpcMap: {
+      56: TARGET_CHAIN.rpcUrls[0],
+    },
+    metadata: {
+      name: "ClaudeHub",
+      description: "Global P2P Claude Account Marketplace (USDT Escrow)",
+      url: "https://claude-p2p-market.vercel.app",
+      icons: ["https://claude-p2p-market.vercel.app/favicon.ico"],
+    },
+  });
+
+  const accounts = (await wcProvider.enable()) as string[];
+  activeExternalProvider = wcProvider as unknown as Eip1193Provider;
+  if (!accounts || !accounts[0]) {
+    throw new Error("No account returned from WalletConnect");
+  }
+  return accounts[0];
+}
+
 export async function ensureTargetNetwork(): Promise<boolean> {
+  if (activeExternalProvider) return true;
   if (typeof window === "undefined" || !window.ethereum) return false;
   const eth = window.ethereum as {
     request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -65,11 +98,17 @@ export async function ensureTargetNetwork(): Promise<boolean> {
 }
 
 async function getSigner() {
-  if (typeof window === "undefined" || !window.ethereum) {
-    throw new Error("NO_WALLET");
+  const rawProvider =
+    activeExternalProvider ||
+    (typeof window !== "undefined" ? (window.ethereum as unknown as Eip1193Provider) : null);
+
+  if (!rawProvider) {
+    throw new Error("请先点击右上角连接钱包（支持手机扫码或浏览器插件）");
   }
-  await ensureTargetNetwork();
-  const provider = new BrowserProvider(window.ethereum as never);
+  if (!activeExternalProvider) {
+    await ensureTargetNetwork();
+  }
+  const provider = new BrowserProvider(rawProvider);
   return provider.getSigner();
 }
 
