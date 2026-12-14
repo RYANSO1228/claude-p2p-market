@@ -1407,6 +1407,26 @@ export default function MarketplaceApp() {
                   />
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const url =
+                    typeof window !== "undefined"
+                      ? window.location.href
+                      : "https://claude-p2p-market.vercel.app/";
+                  navigator.clipboard?.writeText(url);
+                  showToast(
+                    lang === "zh"
+                      ? "已复制网址！打开币安/OKX 钱包【发现】粘贴访问即可"
+                      : "URL copied! Paste in Binance/OKX Wallet Discover browser"
+                  );
+                }}
+                className="mt-3.5 rounded-full bg-white border border-black/[0.08] px-4 py-1.5 text-xs font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] transition"
+              >
+                {lang === "zh"
+                  ? "📋 一键复制网址（币安钱包点【发现】粘贴打开）"
+                  : "📋 Copy URL (Paste in Binance Wallet Discover)"}
+              </button>
             </div>
 
             {/* Option 2: Desktop Browser Extension */}
