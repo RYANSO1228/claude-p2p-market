@@ -47,6 +47,10 @@ export const ERC20_ABI = [
 
 let activeExternalProvider: Eip1193Provider | null = null;
 
+export function disconnectWalletProvider() {
+  activeExternalProvider = null;
+}
+
 export async function connectWalletConnect(): Promise<string> {
   const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
   const wcProvider = await EthereumProvider.init({

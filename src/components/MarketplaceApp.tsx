@@ -31,6 +31,7 @@ import {
   ESCROW_BSCSCAN_URL,
   ESCROW_CONTRACT_ADDRESS,
   connectWalletConnect,
+  disconnectWalletProvider,
   ensureTargetNetwork,
   onChainConfirmDelivery,
   onChainCreateOrder,
@@ -182,6 +183,16 @@ export default function MarketplaceApp() {
     if (!buyingListing || !agreedRules || txPending) return;
     if (!walletAddress) {
       await handleConnectWallet();
+      return;
+    }
+    if (
+      walletAddress.toLowerCase() === buyingListing.sellerAddress.toLowerCase()
+    ) {
+      showToast(
+        lang === "zh"
+          ? "不能购买自己上架的账号，请切换另一个钱包测试下单！"
+          : "You cannot buy your own listing. Please switch to another wallet."
+      );
       return;
     }
 
@@ -1379,6 +1390,31 @@ export default function MarketplaceApp() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {walletAddress && (
+              <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#e8f5e9]/80 border border-[#34c759]/30 px-4 py-3 text-xs">
+                <div>
+                  <div className="text-[#6e6e73]">
+                    {lang === "zh" ? "当前已连接钱包" : "Currently Connected"}
+                  </div>
+                  <div className="font-mono font-semibold text-[#1b5e20]">
+                    {shortAddr(walletAddress)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    disconnectWalletProvider();
+                    setWalletAddress(null);
+                    setShowWalletModal(false);
+                    showToast(lang === "zh" ? "已断开钱包连接" : "Wallet disconnected");
+                  }}
+                  className="rounded-full bg-[#ff3b30] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
+                >
+                  {lang === "zh" ? "断开 / 切换" : "Disconnect"}
+                </button>
+              </div>
+            )}
 
             {/* Option 1: Official WalletConnect Direct QR Scan */}
             <div className="mt-5 rounded-2xl liquid-tile p-5 text-center">
