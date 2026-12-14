@@ -123,7 +123,18 @@ export default function MarketplaceApp() {
     if (typeof window !== "undefined" && window.ethereum) {
       try {
         await ensureTargetNetwork();
-        const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+        const eth = window.ethereum as {
+          request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+        };
+        try {
+          await eth.request({
+            method: "wallet_requestPermissions",
+            params: [{ eth_accounts: {} }],
+          });
+        } catch {
+          // Some wallets don't support wallet_requestPermissions; fallback to eth_requestAccounts
+        }
+        const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
         if (accounts && accounts[0]) {
           setWalletAddress(accounts[0]);
           setShowWalletModal(false);
@@ -1403,11 +1414,11 @@ export default function MarketplaceApp() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    disconnectWalletProvider();
+                  onClick={async () => {
+                    await disconnectWalletProvider();
                     setWalletAddress(null);
                     setShowWalletModal(false);
-                    showToast(lang === "zh" ? "已断开钱包连接" : "Wallet disconnected");
+                    showToast(lang === "zh" ? "已断开钱包连接，可重新选择账号" : "Wallet disconnected");
                   }}
                   className="rounded-full bg-[#ff3b30] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
                 >

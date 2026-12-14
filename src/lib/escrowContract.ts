@@ -45,9 +45,16 @@ export const ERC20_ABI = [
   "function balanceOf(address account) external view returns (uint256)",
 ];
 
-let activeExternalProvider: Eip1193Provider | null = null;
+let activeExternalProvider: (Eip1193Provider & { disconnect?: () => Promise<void> }) | null = null;
 
-export function disconnectWalletProvider() {
+export async function disconnectWalletProvider() {
+  if (activeExternalProvider?.disconnect) {
+    try {
+      await activeExternalProvider.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+  }
   activeExternalProvider = null;
 }
 
