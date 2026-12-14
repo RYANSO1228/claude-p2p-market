@@ -491,83 +491,110 @@ export default function MarketplaceApp() {
               </div>
             </div>
 
-            {/* Liquid Glass Product Cards */}
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-              {filteredListings.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-col justify-between rounded-[28px] liquid-glass liquid-card p-6"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <span className="inline-block rounded-full bg-[#f5f5f7] px-3 py-1 text-xs font-semibold text-[#6e6e73]">
-                          {item.tier} · {item.region}
-                        </span>
-                        <h3 className="mt-3 text-lg font-semibold tracking-tight text-[#1d1d1f] leading-snug">
-                          {item.planName}
-                        </h3>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="text-2xl font-semibold tracking-tight text-[#1d1d1f]">
-                          {item.priceUsdt}
-                          <span className="ml-1 text-sm font-medium text-[#6e6e73]">USDT</span>
-                        </div>
-                        <div className="text-xs text-[#86868b] line-through">
-                          ${item.originalPriceUsdt}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Clean Tags */}
-                    <div className="mt-4 flex flex-wrap gap-2 text-xs">
-                      <span className="rounded-full bg-[#f5f5f7] px-3 py-1 font-medium text-[#1d1d1f]">
-                        {item.deliveryType === "original_email"
-                          ? t.originalEmail
-                          : t.passwordOnly}
-                      </span>
-                      <span className="rounded-full bg-[#e8f5e9] px-3 py-1 font-medium text-[#1b5e20]">
-                        {warrantyLabel()}
-                      </span>
-                      <span className="rounded-full bg-[#f5f5f7] px-3 py-1 text-[#6e6e73]">
-                        {t.expiry}: {item.expiryDate}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="mt-6 border-t border-black/[0.06] pt-4">
-                    <div className="mb-4 flex items-center justify-between text-sm text-[#6e6e73]">
-                      <button
-                        type="button"
-                        onClick={() => setViewingSeller(item)}
-                        className="flex items-center gap-1.5 rounded-full px-2 py-0.5 -ml-2 hover:bg-white/70 transition text-left"
-                        title={lang === "zh" ? "点击查看卖家档案与全部在售账号" : "View seller profile"}
-                      >
-                        <span className="font-semibold text-[#1d1d1f] underline decoration-black/20 underline-offset-4 hover:decoration-[#0071e3] hover:text-[#0071e3]">
-                          {item.sellerName}
-                        </span>
-                        {item.verifiedSeller && (
-                          <BadgeCheck className="h-4 w-4 text-[#0071e3]" />
-                        )}
-                      </button>
-                      <span>
-                        ★ {item.sellerRating} · {item.sellerDeals} {t.deals}
-                      </span>
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        setBuyingListing(item);
-                        setAgreedRules(false);
-                      }}
-                      className="w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
-                    >
-                      {t.buyNow}
-                    </button>
-                  </div>
+            {/* Liquid Glass Product Cards or Launch Empty State */}
+            {filteredListings.length === 0 ? (
+              <div className="mx-auto max-w-2xl rounded-[32px] liquid-glass p-10 text-center">
+                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-white/80 text-[#0071e3] shadow-sm">
+                  <Plus className="h-7 w-7" />
                 </div>
-              ))}
-            </div>
+                <span className="inline-block rounded-full bg-[#e8f5e9] px-3.5 py-1 text-xs font-semibold text-[#1b5e20]">
+                  {lang === "zh" ? "🎉 首批种子卖家招募中" : "🎉 Recruiting First Sellers"}
+                </span>
+                <h3 className="mt-3 text-2xl font-semibold tracking-tight text-[#1d1d1f]">
+                  {lang === "zh"
+                    ? "上线首月 0% 手续费，成交 100% 归卖家"
+                    : "Launch Month: 0% Fee · 100% Payout to Sellers"}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-[#515154]">
+                  {lang === "zh"
+                    ? "目前货架虚位以待。如果你手上有闲置的 Claude Pro 账号，立即成为第一批上架的卖家，60 分钟极速回款 USDT。"
+                    : "Have an idle Claude Pro account? Be among the first sellers to list with 0% fee and 60-minute USDT payout."}
+                </p>
+                <button
+                  onClick={() => setActiveTab("sell")}
+                  className="mt-6 rounded-full liquid-btn-primary px-7 py-3 text-sm font-medium text-white"
+                >
+                  {lang === "zh" ? "立即免费上架我的 Claude Pro" : "List My Claude Pro Free"}
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+                {filteredListings.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-col justify-between rounded-[28px] liquid-glass liquid-card p-6"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <span className="inline-block rounded-full bg-[#f5f5f7] px-3 py-1 text-xs font-semibold text-[#6e6e73]">
+                            {item.tier} · {item.region}
+                          </span>
+                          <h3 className="mt-3 text-lg font-semibold tracking-tight text-[#1d1d1f] leading-snug">
+                            {item.planName}
+                          </h3>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-2xl font-semibold tracking-tight text-[#1d1d1f]">
+                            {item.priceUsdt}
+                            <span className="ml-1 text-sm font-medium text-[#6e6e73]">USDT</span>
+                          </div>
+                          <div className="text-xs text-[#86868b] line-through">
+                            ${item.originalPriceUsdt}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Clean Tags */}
+                      <div className="mt-4 flex flex-wrap gap-2 text-xs">
+                        <span className="rounded-full bg-[#f5f5f7] px-3 py-1 font-medium text-[#1d1d1f]">
+                          {item.deliveryType === "original_email"
+                            ? t.originalEmail
+                            : t.passwordOnly}
+                        </span>
+                        <span className="rounded-full bg-[#e8f5e9] px-3 py-1 font-medium text-[#1b5e20]">
+                          {warrantyLabel()}
+                        </span>
+                        <span className="rounded-full bg-[#f5f5f7] px-3 py-1 text-[#6e6e73]">
+                          {t.expiry}: {item.expiryDate}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-6 border-t border-black/[0.06] pt-4">
+                      <div className="mb-4 flex items-center justify-between text-sm text-[#6e6e73]">
+                        <button
+                          type="button"
+                          onClick={() => setViewingSeller(item)}
+                          className="flex items-center gap-1.5 rounded-full px-2 py-0.5 -ml-2 hover:bg-white/70 transition text-left"
+                          title={lang === "zh" ? "点击查看卖家档案与全部在售账号" : "View seller profile"}
+                        >
+                          <span className="font-semibold text-[#1d1d1f] underline decoration-black/20 underline-offset-4 hover:decoration-[#0071e3] hover:text-[#0071e3]">
+                            {item.sellerName}
+                          </span>
+                          {item.verifiedSeller && (
+                            <BadgeCheck className="h-4 w-4 text-[#0071e3]" />
+                          )}
+                        </button>
+                        <span>
+                          ★ {item.sellerRating} · {item.sellerDeals} {t.deals}
+                        </span>
+                      </div>
+
+                      <button
+                        onClick={() => {
+                          setBuyingListing(item);
+                          setAgreedRules(false);
+                        }}
+                        className="w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
+                      >
+                        {t.buyNow}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

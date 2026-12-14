@@ -39,62 +39,7 @@ export interface EscrowOrder {
   txHash: string;
 }
 
-export const INITIAL_LISTINGS: Listing[] = [
-  {
-    id: "CLD-1001",
-    tier: "Claude Pro",
-    planName: "Claude Pro 月卡 · 美国独享纯净号",
-    region: "US 🇺🇸",
-    priceUsdt: 15.5,
-    originalPriceUsdt: 20,
-    expiryDate: "2027-01-08",
-    deliveryType: "original_email",
-    warranty: "first_login_only",
-    sellerAddress: "0x71C...9A21",
-    sellerName: "Alex_US",
-    sellerRating: 4.9,
-    sellerDeals: 42,
-    verifiedSeller: true,
-    createdAt: "2h ago",
-    expiresInDays: 7,
-  },
-  {
-    id: "CLD-1002",
-    tier: "Claude Pro",
-    planName: "Claude Pro (Individual) · 英国原生邮箱",
-    region: "UK 🇬🇧",
-    priceUsdt: 14.5,
-    originalPriceUsdt: 20,
-    expiryDate: "2027-01-05",
-    deliveryType: "original_email",
-    warranty: "first_login_only",
-    sellerAddress: "0x9A2...1E77",
-    sellerName: "DevLondon",
-    sellerRating: 4.8,
-    sellerDeals: 19,
-    verifiedSeller: true,
-    createdAt: "5h ago",
-    expiresInDays: 6,
-  },
-  {
-    id: "CLD-1003",
-    tier: "Claude Pro",
-    planName: "Claude Pro 月卡 · 加拿大干净独享号",
-    region: "CA 🇨🇦",
-    priceUsdt: 15.0,
-    originalPriceUsdt: 20,
-    expiryDate: "2027-01-09",
-    deliveryType: "original_email",
-    warranty: "first_login_only",
-    sellerAddress: "0x5D1...8C04",
-    sellerName: "NorthAI",
-    sellerRating: 4.9,
-    sellerDeals: 31,
-    verifiedSeller: true,
-    createdAt: "3h ago",
-    expiresInDays: 7,
-  },
-];
+export const INITIAL_LISTINGS: Listing[] = [];
 
 export const DICT = {
   zh: {
