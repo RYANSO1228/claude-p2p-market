@@ -27,6 +27,11 @@ import {
   Lang,
   Listing,
 } from "@/lib/mockData";
+import {
+  ESCROW_BSCSCAN_URL,
+  ESCROW_CONTRACT_ADDRESS,
+  ensureTargetNetwork,
+} from "@/lib/escrowContract";
 
 const TIERS: ("All" | ClaudeTier)[] = [
   "All",
@@ -100,11 +105,16 @@ export default function MarketplaceApp() {
   const handleConnectWallet = async () => {
     if (typeof window !== "undefined" && window.ethereum) {
       try {
+        await ensureTargetNetwork();
         const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
         if (accounts && accounts[0]) {
           const addr = `${accounts[0].slice(0, 6)}...${accounts[0].slice(-4)}`;
           setWalletAddress(addr);
-          showToast(lang === "zh" ? `已连接钱包: ${addr}` : `Wallet connected: ${addr}`);
+          showToast(
+            lang === "zh"
+              ? `已连接 BSC 钱包: ${addr}`
+              : `BSC Wallet connected: ${addr}`
+          );
           return;
         }
       } catch {
@@ -328,6 +338,23 @@ export default function MarketplaceApp() {
           <p className="mt-4 text-base leading-relaxed text-[#515154] sm:text-xl">
             {t.heroDesc}
           </p>
+          <div className="mt-5 flex justify-center">
+            <a
+              href={ESCROW_BSCSCAN_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-full liquid-glass px-4 py-1.5 text-xs font-medium text-[#1d1d1f] hover:bg-white/80 transition"
+            >
+              <span className="h-2 w-2 rounded-full bg-[#34c759]" />
+              <span>
+                {lang === "zh" ? "BSC 主网担保合约已上线：" : "Live BSC Escrow Contract:"}
+              </span>
+              <code className="font-mono text-[#0071e3]">
+                {ESCROW_CONTRACT_ADDRESS.slice(0, 6)}...{ESCROW_CONTRACT_ADDRESS.slice(-4)}
+              </code>
+              <span className="text-[#6e6e73]">↗ BscScan</span>
+            </a>
+          </div>
         </section>
 
         {/* Security-First Highlight Strip */}
