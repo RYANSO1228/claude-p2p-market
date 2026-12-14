@@ -18,7 +18,16 @@ import {
   X,
   ArrowRight,
   Upload,
+  User,
+  LogOut,
 } from "lucide-react";
+import {
+  AuthUser,
+  clearUserSession,
+  loadUserSession,
+  signInWithEmail,
+  signUpWithEmail,
+} from "@/lib/auth";
 import {
   ClaudeTier,
   DICT,
@@ -61,6 +70,12 @@ declare global {
 export default function MarketplaceApp() {
   const [lang, setLang] = useState<Lang>("zh");
   const [activeTab, setActiveTab] = useState<"market" | "sell" | "orders">("market");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [listings, setListings] = useState<Listing[]>(INITIAL_LISTINGS);
   const [selectedTier, setSelectedTier] = useState<"All" | ClaudeTier>("All");
@@ -91,10 +106,14 @@ export default function MarketplaceApp() {
   );
   const [sellNickname, setSellNickname] = useState("");
   const [sellTelegram, setSellTelegram] = useState("");
+  const [sellPayoutAddress, setSellPayoutAddress] = useState("");
 
   const t = DICT[lang];
 
   useEffect(() => {
+    const savedUser = loadUserSession();
+    if (savedUser) setUser(savedUser);
+
     fetch("/api/listings")
       .then((r) => r.json())
       .then((d) => {
@@ -265,10 +284,65 @@ export default function MarketplaceApp() {
     }
   };
 
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authEmail.trim() || authPassword.length < 6) {
+      showToast(lang === "zh" ? "请输入邮箱且密码至少 6 位" : "Enter valid email & 6+ char password");
+      return;
+    }
+    setAuthLoading(true);
+    if (authMode === "register") {
+      const res = await signUpWithEmail(authEmail.trim(), authPassword);
+      setAuthLoading(false);
+      if (res.error) {
+        showToast(res.error);
+      } else if (res.needsConfirm) {
+        showToast(
+          lang === "zh"
+            ? "注册成功！请去邮箱点击确认链接后再登录"
+            : "Signed up! Please check your email to confirm, then sign in."
+        );
+        setAuthMode("login");
+      } else if (res.user) {
+        setUser(res.user);
+        setShowAuthModal(false);
+        setAuthPassword("");
+        showToast(lang === "zh" ? `欢迎加入，${res.user.email}` : `Welcome, ${res.user.email}`);
+      }
+    } else {
+      const res = await signInWithEmail(authEmail.trim(), authPassword);
+      setAuthLoading(false);
+      if (res.error) {
+        showToast(res.error);
+      } else if (res.user) {
+        setUser(res.user);
+        setShowAuthModal(false);
+        setAuthPassword("");
+        showToast(lang === "zh" ? `登录成功：${res.user.email}` : `Signed in: ${res.user.email}`);
+      }
+    }
+  };
+
+  const handleLogout = () => {
+    clearUserSession();
+    setUser(null);
+    showToast(lang === "zh" ? "已退出账号登录" : "Signed out");
+  };
+
   const handlePublishListing = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!walletAddress) {
-      showToast(lang === "zh" ? "请先连接钱包后再上架！" : "Please connect your wallet first!");
+    if (!user) {
+      setShowAuthModal(true);
+      showToast(lang === "zh" ? "请先登录账号后再上架！" : "Please sign in first!");
+      return;
+    }
+    const payoutAddr = (sellPayoutAddress.trim() || walletAddress || "").trim();
+    if (!/^0x[a-fA-F0-9]{40}$/.test(payoutAddr)) {
+      showToast(
+        lang === "zh"
+          ? "请填写有效的 BSC 收款钱包地址（0x 开头，共 42 位）"
+          : "Please enter a valid 42-char BSC payout address"
+      );
       return;
     }
     const price = parseFloat(sellPrice);
@@ -282,8 +356,8 @@ export default function MarketplaceApp() {
       expiryDate: sellExpiry,
       deliveryType: sellDelivery,
       warranty: "first_login_only" as const,
-      sellerAddress: walletAddress,
-      sellerName: sellNickname.trim() || `Seller_${walletAddress.slice(2, 6)}`,
+      sellerAddress: payoutAddr,
+      sellerName: sellNickname.trim() || user.email.split("@")[0],
       sellerTelegram: sellTelegram.trim(),
     };
 
@@ -389,6 +463,33 @@ export default function MarketplaceApp() {
                 <Globe className="h-4 w-4" />
                 {lang === "zh" ? "EN" : "中文"}
               </button>
+
+              {user ? (
+                <div className="flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1.5 text-xs font-medium text-[#1d1d1f]">
+                  <User className="h-3.5 w-3.5 text-[#0071e3]" />
+                  <span className="max-w-[110px] truncate">{user.email}</span>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    title={lang === "zh" ? "退出登录" : "Sign Out"}
+                    className="ml-1 flex items-center gap-0.5 rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] text-[#ff3b30] hover:bg-[#ff3b30] hover:text-white transition"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    {lang === "zh" ? "退出" : "Out"}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => {
+                    setAuthMode("login");
+                    setShowAuthModal(true);
+                  }}
+                  className="flex items-center gap-1.5 rounded-full bg-white/80 border border-white px-4 py-2 text-sm font-medium text-[#1d1d1f] hover:bg-white transition shadow-sm"
+                >
+                  <User className="h-4 w-4" />
+                  {lang === "zh" ? "登录 / 注册" : "Sign In"}
+                </button>
+              )}
 
               <button
                 onClick={handleConnectWallet}
@@ -782,37 +883,47 @@ export default function MarketplaceApp() {
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-[#6e6e73]">{t.sellDesc}</p>
 
-            {!walletAddress ? (
+            {!user ? (
               <div className="mt-6 rounded-2xl liquid-tile p-8 text-center">
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0071e3] shadow-sm">
-                  <Wallet className="h-6 w-6" />
+                  <User className="h-6 w-6" />
                 </div>
                 <h3 className="text-base font-semibold text-[#1d1d1f]">
-                  {lang === "zh"
-                    ? "请先连接你的 USDT 收款钱包"
-                    : "Connect Your USDT Wallet to List"}
+                  {lang === "zh" ? "请先登录 / 注册账号" : "Sign In to List an Account"}
                 </h3>
                 <p className="mt-1.5 text-sm text-[#6e6e73]">
                   {lang === "zh"
-                    ? "钱包地址将作为你的卖家身份与自动收款地址（首月 0% 手续费，成交 100% 自动打入该钱包）。"
-                    : "Your wallet serves as your seller ID and automatic USDT payout address (0% fee during launch month)."}
+                    ? "使用邮箱 10 秒完成注册登录，即可免费上架 Claude Pro 账号（首月 0% 手续费，100% 归卖家）。"
+                    : "Sign in with email in 10 seconds to list your Claude Pro account with 0% launch fee."}
                 </p>
                 <button
                   type="button"
-                  onClick={handleConnectWallet}
+                  onClick={() => {
+                    setAuthMode("login");
+                    setShowAuthModal(true);
+                  }}
                   className="mt-5 inline-flex items-center gap-2 rounded-full liquid-btn-primary px-6 py-2.5 text-sm font-medium text-white"
                 >
-                  <Wallet className="h-4 w-4" />
-                  {t.connectWallet}
+                  <User className="h-4 w-4" />
+                  {lang === "zh" ? "立即登录 / 注册" : "Sign In / Sign Up"}
                 </button>
               </div>
             ) : (
             <form onSubmit={handlePublishListing} className="mt-6 space-y-4 text-sm">
-              <div className="flex items-center justify-between rounded-xl bg-white/70 border border-white px-3.5 py-2 text-xs">
-                <span className="text-[#6e6e73]">
-                  {lang === "zh" ? "当前收款钱包（已登录）" : "Connected Payout Wallet"}
-                </span>
-                <span className="font-mono font-semibold text-[#1b5e20]">{walletAddress}</span>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
+                  {lang === "zh"
+                    ? "BSC 收款钱包地址（0x 开头，成交 100% 自动打入此地址）"
+                    : "BSC USDT Payout Address (0x...)"}
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="0x..."
+                  value={sellPayoutAddress || walletAddress || ""}
+                  onChange={(e) => setSellPayoutAddress(e.target.value)}
+                  className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm font-mono text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3.5">
@@ -1385,6 +1496,98 @@ export default function MarketplaceApp() {
           </div>
         </section>
       </main>
+
+      {/* Email Sign In / Sign Up Modal */}
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-[32px] liquid-glass-strong p-7">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+                {authMode === "login"
+                  ? lang === "zh"
+                    ? "邮箱登录"
+                    : "Sign In"
+                  : lang === "zh"
+                    ? "注册新账号"
+                    : "Create Account"}
+              </h3>
+              <button
+                onClick={() => setShowAuthModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
+                  {lang === "zh" ? "电子邮箱" : "Email Address"}
+                </label>
+                <input
+                  type="email"
+                  required
+                  placeholder="you@example.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  className="w-full rounded-xl border border-black/[0.1] bg-white px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
+                  {lang === "zh" ? "密码（至少 6 位）" : "Password (min 6 chars)"}
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="••••••••"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  className="w-full rounded-xl border border-black/[0.1] bg-white px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {authLoading
+                  ? lang === "zh"
+                    ? "处理中..."
+                    : "Please wait..."
+                  : authMode === "login"
+                    ? lang === "zh"
+                      ? "立即登录"
+                      : "Sign In"
+                    : lang === "zh"
+                      ? "免费注册"
+                      : "Create Account"}
+              </button>
+            </form>
+
+            <div className="mt-4 text-center text-xs text-[#6e6e73]">
+              {authMode === "login" ? (
+                <button
+                  type="button"
+                  onClick={() => setAuthMode("register")}
+                  className="text-[#0071e3] hover:underline font-medium"
+                >
+                  {lang === "zh" ? "还没有账号？点此免费注册" : "No account yet? Sign up free"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAuthMode("login")}
+                  className="text-[#0071e3] hover:underline font-medium"
+                >
+                  {lang === "zh" ? "已有账号？返回登录" : "Already have an account? Sign in"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 3-in-1 Connect Wallet Modal (Extension + Mobile QR + Manual BSC Address) */}
       {showWalletModal && (
