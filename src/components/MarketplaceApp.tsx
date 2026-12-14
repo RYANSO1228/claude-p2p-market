@@ -31,7 +31,15 @@ import {
   ESCROW_BSCSCAN_URL,
   ESCROW_CONTRACT_ADDRESS,
   ensureTargetNetwork,
+  onChainConfirmDelivery,
+  onChainCreateOrder,
+  onChainMarkDelivered,
+  onChainRaiseDispute,
+  onChainResolveDispute,
 } from "@/lib/escrowContract";
+
+const shortAddr = (addr: string) =>
+  addr.length > 14 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
 
 const TIERS: ("All" | ClaudeTier)[] = [
   "All",
@@ -59,6 +67,7 @@ export default function MarketplaceApp() {
   // Modal states
   const [buyingListing, setBuyingListing] = useState<Listing | null>(null);
   const [agreedRules, setAgreedRules] = useState(false);
+  const [txPending, setTxPending] = useState(false);
   const [showAntiBanGuide, setShowAntiBanGuide] = useState(false);
   const [viewingSeller, setViewingSeller] = useState<Listing | null>(null);
 
@@ -108,25 +117,25 @@ export default function MarketplaceApp() {
         await ensureTargetNetwork();
         const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
         if (accounts && accounts[0]) {
-          const addr = `${accounts[0].slice(0, 6)}...${accounts[0].slice(-4)}`;
-          setWalletAddress(addr);
+          setWalletAddress(accounts[0]);
           showToast(
             lang === "zh"
-              ? `已连接 BSC 钱包: ${addr}`
-              : `BSC Wallet connected: ${addr}`
+              ? `已连接 BSC 钱包: ${shortAddr(accounts[0])}`
+              : `BSC Wallet connected: ${shortAddr(accounts[0])}`
           );
           return;
         }
       } catch {
-        // Fallback
+        showToast(
+          lang === "zh" ? "钱包连接已取消，请重试" : "Wallet connection cancelled"
+        );
+        return;
       }
     }
-    const demoAddr = "0x88A...3F12";
-    setWalletAddress(demoAddr);
     showToast(
       lang === "zh"
-        ? `已连接演示钱包 (${demoAddr})，可完整体验链上担保流程`
-        : `Connected demo wallet (${demoAddr}) for escrow preview`
+        ? "未检测到浏览器钱包，请先安装 MetaMask / OKX / 币安钱包插件"
+        : "No Web3 wallet detected. Please install MetaMask / OKX / Binance Wallet."
     );
   };
 
@@ -143,45 +152,68 @@ export default function MarketplaceApp() {
   });
 
   const handleCreateOrder = async () => {
-    if (!buyingListing || !agreedRules) return;
-    const buyer = walletAddress || "0x88A...3F12";
-    if (!walletAddress) setWalletAddress(buyer);
-
-    let createdOrder: EscrowOrder | null = null;
-    try {
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ listing: buyingListing, buyerAddress: buyer }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        createdOrder = data.order;
-      }
-    } catch {
-      // Fallback
+    if (!buyingListing || !agreedRules || txPending) return;
+    if (!walletAddress) {
+      await handleConnectWallet();
+      return;
     }
 
-    const newOrder: EscrowOrder = createdOrder || {
-      id: orders.length + 1,
-      listing: buyingListing,
-      buyerAddress: buyer,
-      amountUsdt: buyingListing.priceUsdt,
-      status: "Funded",
-      createdAt: new Date().toLocaleTimeString(),
-      txHash: `0x${Math.random().toString(16).slice(2, 12)}...${Math.random()
-        .toString(16)
-        .slice(2, 6)}`,
-    };
-    setOrders([newOrder, ...orders]);
-    setBuyingListing(null);
-    setAgreedRules(false);
-    setActiveTab("orders");
-    showToast(
-      lang === "zh"
-        ? `已锁入 ${newOrder.amountUsdt} USDT 到智能合约，等待卖家发货。`
-        : `Locked ${newOrder.amountUsdt} USDT in escrow contract.`
-    );
+    setTxPending(true);
+    try {
+      const { txHash, onChainOrderId } = await onChainCreateOrder(
+        buyingListing.sellerAddress,
+        buyingListing.priceUsdt,
+        buyingListing.id,
+        (statusMsg) => showToast(statusMsg)
+      );
+
+      let createdOrder: EscrowOrder | null = null;
+      try {
+        const res = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            listing: buyingListing,
+            buyerAddress: walletAddress,
+            txHash,
+            onChainOrderId,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          createdOrder = data.order;
+        }
+      } catch {
+        // Fallback
+      }
+
+      const newOrder: EscrowOrder = createdOrder || {
+        id: orders.length + 1,
+        onChainOrderId,
+        listing: buyingListing,
+        buyerAddress: walletAddress,
+        amountUsdt: buyingListing.priceUsdt,
+        status: "Funded",
+        createdAt: new Date().toLocaleTimeString(),
+        txHash,
+      };
+      setOrders([newOrder, ...orders]);
+      setBuyingListing(null);
+      setAgreedRules(false);
+      setActiveTab("orders");
+      showToast(
+        lang === "zh"
+          ? `✅ 链上锁 U 成功！已锁入 ${newOrder.amountUsdt} USDT 到合约 #${onChainOrderId}`
+          : `✅ Locked ${newOrder.amountUsdt} USDT on-chain (Order #${onChainOrderId})`
+      );
+    } catch (err: unknown) {
+      const msg = (err as { shortMessage?: string; message?: string })?.shortMessage ||
+        (err as { message?: string })?.message ||
+        "Transaction failed";
+      showToast(lang === "zh" ? `链上交易未完成：${msg}` : `On-chain tx failed: ${msg}`);
+    } finally {
+      setTxPending(false);
+    }
   };
 
   const handlePublishListing = async (e: React.FormEvent) => {
@@ -318,7 +350,7 @@ export default function MarketplaceApp() {
                 }`}
               >
                 <Wallet className="h-4 w-4" />
-                {walletAddress ? walletAddress : t.connectWallet}
+                {walletAddress ? shortAddr(walletAddress) : t.connectWallet}
               </button>
             </div>
           </div>
@@ -957,17 +989,26 @@ export default function MarketplaceApp() {
                               : "USDT locked in smart contract. Waiting for seller delivery..."}
                           </span>
                           <button
-                            onClick={() =>
-                              updateOrder(order.id, (o) => ({
-                                ...o,
-                                status: "Delivered",
-                                deliveredAt: new Date().toLocaleTimeString(),
-                                credentials: "demo_claude_us@proton.me / Pass#2026!AI",
-                              }))
-                            }
+                            onClick={async () => {
+                              try {
+                                if (order.onChainOrderId) {
+                                  showToast(lang === "zh" ? "请在钱包确认链上发货..." : "Confirm delivery on-chain...");
+                                  await onChainMarkDelivered(order.onChainOrderId);
+                                }
+                                updateOrder(order.id, (o) => ({
+                                  ...o,
+                                  status: "Delivered",
+                                  deliveredAt: new Date().toLocaleTimeString(),
+                                  credentials: "demo_claude_us@proton.me / Pass#2026!AI",
+                                }));
+                                showToast(lang === "zh" ? "✅ 链上已标记发货，60 分钟验号倒计时开始" : "✅ Marked delivered on-chain");
+                              } catch (err: unknown) {
+                                showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
+                              }
+                            }}
                             className="rounded-full bg-[#1d1d1f] px-4 py-1.5 text-xs font-medium text-white hover:bg-black transition"
                           >
-                            {lang === "zh" ? "模拟卖家发货 (markDelivered)" : "Simulate Deliver"}
+                            {lang === "zh" ? "卖家链上发货 (markDelivered)" : "Mark Delivered On-Chain"}
                           </button>
                         </div>
                       )}
@@ -997,13 +1038,21 @@ export default function MarketplaceApp() {
 
                           <div className="flex flex-wrap items-center gap-2.5 pt-1">
                             <button
-                              onClick={() => {
-                                updateOrder(order.id, (o) => ({ ...o, status: "Completed" }));
-                                showToast(
-                                  lang === "zh"
-                                    ? `已确认收货！合约自动分账：${sellerPayout} U 给卖家，${platformFee} U 给平台。`
-                                    : `Confirmed! Auto-split: ${sellerPayout} USDT to seller, ${platformFee} USDT fee.`
-                                );
+                              onClick={async () => {
+                                try {
+                                  if (order.onChainOrderId) {
+                                    showToast(lang === "zh" ? "请在钱包确认放款..." : "Confirm payout on-chain...");
+                                    await onChainConfirmDelivery(order.onChainOrderId);
+                                  }
+                                  updateOrder(order.id, (o) => ({ ...o, status: "Completed" }));
+                                  showToast(
+                                    lang === "zh"
+                                      ? `✅ 链上确认收货成功！${sellerPayout} USDT 已秒到卖家钱包。`
+                                      : `✅ Confirmed on-chain! ${sellerPayout} USDT sent to seller.`
+                                  );
+                                } catch (err: unknown) {
+                                  showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
+                                }
                               }}
                               className="rounded-full bg-[#0071e3] px-4 py-2 text-xs font-medium text-white hover:bg-[#0077ed] transition"
                             >
@@ -1030,20 +1079,28 @@ export default function MarketplaceApp() {
                                 className="flex-1 rounded-full border border-black/[0.1] bg-white px-3.5 py-1.5 text-xs text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
                               />
                               <button
-                                onClick={() => {
+                                onClick={async () => {
                                   const url =
                                     disputeUrlInput[order.id]?.trim() ||
-                                    "https://loom.com/share/demo-first-login-proof";
-                                  updateOrder(order.id, (o) => ({
-                                    ...o,
-                                    status: "Disputed",
-                                    disputeEvidenceUrl: url,
-                                  }));
-                                  showToast(
-                                    lang === "zh"
-                                      ? "已提交录屏发起争议，资金已冻结等待仲裁。"
-                                      : "Dispute raised with video proof."
-                                  );
+                                    "https://loom.com/share/first-login-proof";
+                                  try {
+                                    if (order.onChainOrderId) {
+                                      showToast(lang === "zh" ? "请在钱包确认发起链上争议..." : "Confirm dispute on-chain...");
+                                      await onChainRaiseDispute(order.onChainOrderId, url);
+                                    }
+                                    updateOrder(order.id, (o) => ({
+                                      ...o,
+                                      status: "Disputed",
+                                      disputeEvidenceUrl: url,
+                                    }));
+                                    showToast(
+                                      lang === "zh"
+                                        ? "已提交录屏发起链上争议，资金已冻结等待仲裁。"
+                                        : "Dispute raised on-chain with video proof."
+                                    );
+                                  } catch (err: unknown) {
+                                    showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
+                                  }
                                 }}
                                 className="flex items-center gap-1 rounded-full border border-[#ff9500]/40 bg-[#fff3e0] px-3.5 py-1.5 text-xs font-medium text-[#e65100] hover:bg-[#ffe0b2] transition"
                               >
@@ -1070,30 +1127,46 @@ export default function MarketplaceApp() {
                               {lang === "zh" ? "管理员 30 秒仲裁：" : "Arbitrator Action:"}
                             </span>
                             <button
-                              onClick={() => {
-                                updateOrder(order.id, (o) => ({ ...o, status: "Refunded" }));
-                                showToast(
-                                  lang === "zh"
-                                    ? `仲裁完成：已退回 ${order.amountUsdt} USDT 给买家。`
-                                    : `Resolved: Refunded ${order.amountUsdt} USDT to buyer.`
-                                );
+                              onClick={async () => {
+                                try {
+                                  if (order.onChainOrderId) {
+                                    showToast(lang === "zh" ? "请在管理员钱包确认退回买家..." : "Confirm refund on-chain...");
+                                    await onChainResolveDispute(order.onChainOrderId, true);
+                                  }
+                                  updateOrder(order.id, (o) => ({ ...o, status: "Refunded" }));
+                                  showToast(
+                                    lang === "zh"
+                                      ? `✅ 链上仲裁完成：已退回 ${order.amountUsdt} USDT 给买家。`
+                                      : `✅ Resolved: Refunded ${order.amountUsdt} USDT to buyer.`
+                                  );
+                                } catch (err: unknown) {
+                                  showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
+                                }
                               }}
                               className="rounded-full bg-[#ff3b30] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
                             >
                               {lang === "zh" ? "判买家赢 (退 100%)" : "Refund Buyer (100%)"}
                             </button>
                             <button
-                              onClick={() => {
-                                updateOrder(order.id, (o) => ({ ...o, status: "Completed" }));
-                                showToast(
-                                  lang === "zh"
-                                    ? `仲裁完成：已放款 ${sellerPayout} U 给卖家，${platformFee} U 给平台。`
-                                    : `Resolved: Released ${sellerPayout} USDT to seller.`
-                                );
+                              onClick={async () => {
+                                try {
+                                  if (order.onChainOrderId) {
+                                    showToast(lang === "zh" ? "请在管理员钱包确认放款卖家..." : "Confirm release on-chain...");
+                                    await onChainResolveDispute(order.onChainOrderId, false);
+                                  }
+                                  updateOrder(order.id, (o) => ({ ...o, status: "Completed" }));
+                                  showToast(
+                                    lang === "zh"
+                                      ? `✅ 链上仲裁完成：已放款 ${sellerPayout} U 给卖家。`
+                                      : `✅ Resolved: Released ${sellerPayout} USDT to seller.`
+                                  );
+                                } catch (err: unknown) {
+                                  showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
+                                }
                               }}
                               className="rounded-full bg-[#34c759] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
                             >
-                              {lang === "zh" ? "判卖家赢 (95% / 5%)" : "Release to Seller"}
+                              {lang === "zh" ? "判卖家赢 (放款)" : "Release to Seller"}
                             </button>
                           </div>
                         </div>
@@ -1485,11 +1558,15 @@ export default function MarketplaceApp() {
                 {t.cancel}
               </button>
               <button
-                disabled={!agreedRules}
+                disabled={!agreedRules || txPending}
                 onClick={handleCreateOrder}
                 className="flex-1 rounded-full bg-[#0071e3] py-2.5 text-xs font-medium text-white transition hover:bg-[#0077ed] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {t.lockUsdt}
+                {txPending
+                  ? lang === "zh"
+                    ? "链上确认中..."
+                    : "Confirming..."
+                  : t.lockUsdt}
               </button>
             </div>
           </div>

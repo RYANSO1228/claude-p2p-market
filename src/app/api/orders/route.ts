@@ -16,6 +16,8 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       listing?: EscrowOrder["listing"];
       buyerAddress?: string;
+      txHash?: string;
+      onChainOrderId?: number;
     };
 
     if (!body.listing || !body.buyerAddress) {
@@ -25,14 +27,17 @@ export async function POST(request: Request) {
     const existing = getOrders();
     const newOrder: EscrowOrder = {
       id: existing.length + 1,
+      onChainOrderId: body.onChainOrderId,
       listing: body.listing,
       buyerAddress: body.buyerAddress,
       amountUsdt: body.listing.priceUsdt,
       status: "Funded",
       createdAt: new Date().toISOString(),
-      txHash: `0x${Math.random().toString(16).slice(2, 12)}...${Math.random()
-        .toString(16)
-        .slice(2, 6)}`,
+      txHash:
+        body.txHash ||
+        `0x${Math.random().toString(16).slice(2, 12)}...${Math.random()
+          .toString(16)
+          .slice(2, 6)}`,
     };
 
     addOrder(newOrder);

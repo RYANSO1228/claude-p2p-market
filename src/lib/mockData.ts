@@ -29,6 +29,7 @@ export type OrderStatus = "Funded" | "Delivered" | "Completed" | "Disputed" | "R
 
 export interface EscrowOrder {
   id: number;
+  onChainOrderId?: number;
   listing: Listing;
   buyerAddress: string;
   amountUsdt: number;
