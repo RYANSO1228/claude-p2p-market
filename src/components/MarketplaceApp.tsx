@@ -527,43 +527,45 @@ export default function MarketplaceApp() {
               </button>
 
               {user ? (
-                <div className="flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1.5 text-xs font-medium text-[#1d1d1f]">
-                  <User className="h-3.5 w-3.5 text-[#0071e3]" />
-                  <span className="max-w-[110px] truncate">{user.email}</span>
+                <>
                   <button
-                    type="button"
-                    onClick={handleLogout}
-                    title={lang === "zh" ? "退出登录" : "Sign Out"}
-                    className="ml-1 flex items-center gap-0.5 rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] text-[#ff3b30] hover:bg-[#ff3b30] hover:text-white transition"
+                    onClick={handleConnectWallet}
+                    className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                      walletAddress
+                        ? "bg-white/75 border border-white text-[#1b5e20] shadow-sm"
+                        : "bg-white/75 border border-white text-[#1d1d1f] hover:bg-white"
+                    }`}
                   >
-                    <LogOut className="h-3 w-3" />
-                    {lang === "zh" ? "退出" : "Out"}
+                    <Wallet className="h-3.5 w-3.5" />
+                    {walletAddress ? shortAddr(walletAddress) : t.connectWallet}
                   </button>
-                </div>
+
+                  <div className="flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1.5 text-xs font-medium text-[#1d1d1f]">
+                    <User className="h-3.5 w-3.5 text-[#0071e3]" />
+                    <span className="max-w-[110px] truncate">{user.email}</span>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      title={lang === "zh" ? "退出登录" : "Sign Out"}
+                      className="ml-1 flex items-center gap-0.5 rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] text-[#ff3b30] hover:bg-[#ff3b30] hover:text-white transition"
+                    >
+                      <LogOut className="h-3 w-3" />
+                      {lang === "zh" ? "退出" : "Out"}
+                    </button>
+                  </div>
+                </>
               ) : (
                 <button
                   onClick={() => {
                     setAuthMode("login");
                     setShowAuthModal(true);
                   }}
-                  className="flex items-center gap-1.5 rounded-full bg-white/80 border border-white px-4 py-2 text-sm font-medium text-[#1d1d1f] hover:bg-white transition shadow-sm"
+                  className="flex items-center gap-1.5 rounded-full liquid-btn-primary px-5 py-2 text-sm font-medium text-white"
                 >
                   <User className="h-4 w-4" />
                   {lang === "zh" ? "登录 / 注册" : "Sign In"}
                 </button>
               )}
-
-              <button
-                onClick={handleConnectWallet}
-                className={`flex items-center gap-2 rounded-full px-5 py-2 text-sm font-medium transition ${
-                  walletAddress
-                    ? "bg-white/70 border border-white text-[#1d1d1f] shadow-sm"
-                    : "liquid-btn-primary text-white"
-                }`}
-              >
-                <Wallet className="h-4 w-4" />
-                {walletAddress ? shortAddr(walletAddress) : t.connectWallet}
-              </button>
             </div>
           </div>
         </header>
