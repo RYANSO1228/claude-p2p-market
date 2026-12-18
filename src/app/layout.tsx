@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ClaudeHub | Global P2P Claude Account Marketplace (USDT Escrow)",
+  title: "ClaudeHub — Global P2P Claude Pro Marketplace (USDT Escrow)",
   description:
-    "Cut out middlemen. Buy and sell Claude Pro, Claude Max, and Claude Team accounts directly worldwide with non-custodial USDT smart contract escrow.",
+    "Direct P2P Claude Pro account trading worldwide with non-custodial BSC USDT smart contract escrow and verified on-chain settlement.",
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh">
-      <body className="min-h-screen antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+      <body className="min-h-screen antialiased selection:bg-[#d97757]/20 selection:text-[#141413]">
         {children}
       </body>
     </html>

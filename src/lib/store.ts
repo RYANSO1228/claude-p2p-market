@@ -4,14 +4,19 @@ const SUPABASE_URL =
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
   "https://vgqgmkppswwkvofvdkkr.supabase.co";
 
-const SUPABASE_ANON_KEY =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZncWdta3Bwc3d3a3ZvZnZka2tyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcyMzI4NzgsImV4cCI6MjExMjgwODg3OH0.Pn0-SC-g4q9p3OUD3eI1f3CjlW-2WcvKIZUfaFoQggw";
+function getServiceKey(): string {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key) {
+    throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY server environment variable");
+  }
+  return key;
+}
 
 function sbHeaders(extra?: Record<string, string>) {
+  const key = getServiceKey();
   return {
-    apikey: SUPABASE_ANON_KEY,
-    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    apikey: key,
+    Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
     ...extra,
   };
@@ -28,11 +33,13 @@ interface ListingRow {
   delivery_type: Listing["deliveryType"];
   warranty: Listing["warranty"];
   seller_address: string;
+  seller_user_id: string | null;
   seller_name: string;
   seller_telegram: string;
   seller_rating: number;
   seller_deals: number;
   verified_seller: boolean;
+  status: string;
   created_at: string;
   expires_in_days: number;
 }
@@ -42,6 +49,9 @@ interface OrderRow {
   on_chain_order_id: number | null;
   listing: Listing;
   buyer_address: string;
+  buyer_user_id: string | null;
+  seller_user_id: string | null;
+  pay_method: "contract" | "direct";
   amount_usdt: number;
   status: EscrowOrder["status"];
   created_at: string;
@@ -49,6 +59,7 @@ interface OrderRow {
   credentials: string | null;
   dispute_evidence_url: string | null;
   tx_hash: string;
+  seller_paid_tx: string | null;
 }
 
 function mapListingRow(r: ListingRow): Listing {
@@ -63,11 +74,13 @@ function mapListingRow(r: ListingRow): Listing {
     deliveryType: r.delivery_type,
     warranty: r.warranty,
     sellerAddress: r.seller_address,
+    sellerUserId: r.seller_user_id ?? undefined,
     sellerName: r.seller_name,
     sellerTelegram: r.seller_telegram || "",
     sellerRating: Number(r.seller_rating),
     sellerDeals: Number(r.seller_deals),
     verifiedSeller: Boolean(r.verified_seller),
+    status: r.status || "active",
     createdAt: r.created_at,
     expiresInDays: Number(r.expires_in_days),
   };
@@ -79,6 +92,9 @@ function mapOrderRow(r: OrderRow): EscrowOrder {
     onChainOrderId: r.on_chain_order_id ?? undefined,
     listing: r.listing,
     buyerAddress: r.buyer_address,
+    buyerUserId: r.buyer_user_id ?? undefined,
+    sellerUserId: r.seller_user_id ?? undefined,
+    payMethod: r.pay_method || "contract",
     amountUsdt: Number(r.amount_usdt),
     status: r.status,
     createdAt: r.created_at,
@@ -86,13 +102,14 @@ function mapOrderRow(r: OrderRow): EscrowOrder {
     credentials: r.credentials ?? undefined,
     disputeEvidenceUrl: r.dispute_evidence_url ?? undefined,
     txHash: r.tx_hash,
+    sellerPaidTx: r.seller_paid_tx ?? undefined,
   };
 }
 
-export async function getListings(): Promise<Listing[]> {
+export async function getActiveListings(): Promise<Listing[]> {
   try {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/listings?select=*&order=created_at.desc`,
+      `${SUPABASE_URL}/rest/v1/listings?select=*&status=eq.active&order=created_at.desc`,
       { headers: sbHeaders(), cache: "no-store" }
     );
     if (!res.ok) return [];
@@ -101,6 +118,16 @@ export async function getListings(): Promise<Listing[]> {
   } catch {
     return [];
   }
+}
+
+export async function getListingById(id: string): Promise<Listing | null> {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/listings?select=*&id=eq.${encodeURIComponent(id)}&limit=1`,
+    { headers: sbHeaders(), cache: "no-store" }
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json()) as ListingRow[];
+  return rows[0] ? mapListingRow(rows[0]) : null;
 }
 
 export async function addListing(listing: Listing): Promise<Listing> {
@@ -115,11 +142,13 @@ export async function addListing(listing: Listing): Promise<Listing> {
     delivery_type: listing.deliveryType,
     warranty: listing.warranty,
     seller_address: listing.sellerAddress,
+    seller_user_id: listing.sellerUserId || null,
     seller_name: listing.sellerName,
     seller_telegram: listing.sellerTelegram || "",
     seller_rating: listing.sellerRating,
     seller_deals: listing.sellerDeals,
     verified_seller: listing.verifiedSeller,
+    status: "active",
     expires_in_days: listing.expiresInDays,
   };
 
@@ -128,25 +157,50 @@ export async function addListing(listing: Listing): Promise<Listing> {
     headers: sbHeaders({ Prefer: "return=representation" }),
     body: JSON.stringify(row),
   });
-  if (res.ok) {
-    const inserted = (await res.json()) as ListingRow[];
-    if (inserted[0]) return mapListingRow(inserted[0]);
+  if (!res.ok) {
+    throw new Error(`Supabase insert listing failed: ${res.status}`);
   }
-  return listing;
+  const inserted = (await res.json()) as ListingRow[];
+  return inserted[0] ? mapListingRow(inserted[0]) : listing;
 }
 
-export async function getOrders(): Promise<EscrowOrder[]> {
+export async function archiveListing(id: string): Promise<boolean> {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/listings?id=eq.${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: sbHeaders(),
+      body: JSON.stringify({ status: "removed" }),
+    }
+  );
+  return res.ok;
+}
+
+export async function getOrdersForUser(
+  userId: string,
+  isAdmin: boolean
+): Promise<EscrowOrder[]> {
   try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/orders?select=*&order=id.desc`,
-      { headers: sbHeaders(), cache: "no-store" }
-    );
+    const query = isAdmin
+      ? `${SUPABASE_URL}/rest/v1/orders?select=*&order=id.desc`
+      : `${SUPABASE_URL}/rest/v1/orders?select=*&or=(buyer_user_id.eq.${userId},seller_user_id.eq.${userId})&order=id.desc`;
+    const res = await fetch(query, { headers: sbHeaders(), cache: "no-store" });
     if (!res.ok) return [];
     const rows = (await res.json()) as OrderRow[];
     return rows.map(mapOrderRow);
   } catch {
     return [];
   }
+}
+
+export async function getOrderById(id: number): Promise<EscrowOrder | null> {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/orders?select=*&id=eq.${id}&limit=1`,
+    { headers: sbHeaders(), cache: "no-store" }
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json()) as OrderRow[];
+  return rows[0] ? mapOrderRow(rows[0]) : null;
 }
 
 export async function addOrder(
@@ -156,6 +210,9 @@ export async function addOrder(
     on_chain_order_id: order.onChainOrderId ?? null,
     listing: order.listing,
     buyer_address: order.buyerAddress,
+    buyer_user_id: order.buyerUserId ?? null,
+    seller_user_id: order.sellerUserId ?? null,
+    pay_method: order.payMethod || "contract",
     amount_usdt: order.amountUsdt,
     status: order.status,
     tx_hash: order.txHash,
@@ -166,11 +223,15 @@ export async function addOrder(
     headers: sbHeaders({ Prefer: "return=representation" }),
     body: JSON.stringify(row),
   });
-  if (res.ok) {
-    const inserted = (await res.json()) as OrderRow[];
-    if (inserted[0]) return mapOrderRow(inserted[0]);
+  if (!res.ok) {
+    const errText = await res.text();
+    if (res.status === 409 || errText.includes("orders_tx_hash_key")) {
+      throw new Error("DUPLICATE_TX_HASH");
+    }
+    throw new Error(`Supabase insert order failed: ${res.status}`);
   }
-  return { ...order, id: Date.now() };
+  const inserted = (await res.json()) as OrderRow[];
+  return inserted[0] ? mapOrderRow(inserted[0]) : { ...order, id: Date.now() };
 }
 
 export async function updateOrderById(
@@ -183,6 +244,9 @@ export async function updateOrderById(
   if (patch.credentials !== undefined) dbPatch.credentials = patch.credentials;
   if (patch.disputeEvidenceUrl !== undefined) {
     dbPatch.dispute_evidence_url = patch.disputeEvidenceUrl;
+  }
+  if (patch.sellerPaidTx !== undefined) {
+    dbPatch.seller_paid_tx = patch.sellerPaidTx;
   }
 
   const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${id}`, {

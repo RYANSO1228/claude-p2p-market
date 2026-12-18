@@ -16,11 +16,13 @@ export interface Listing {
   deliveryType: "original_email" | "password_only";
   warranty: "first_login_only";
   sellerAddress: string;
+  sellerUserId?: string;
   sellerName: string;
   sellerTelegram?: string;
   sellerRating: number;
   sellerDeals: number;
   verifiedSeller: boolean;
+  status?: string;
   createdAt: string;
   expiresInDays: number;
 }
@@ -32,6 +34,9 @@ export interface EscrowOrder {
   onChainOrderId?: number;
   listing: Listing;
   buyerAddress: string;
+  buyerUserId?: string;
+  sellerUserId?: string;
+  payMethod?: "contract" | "direct";
   amountUsdt: number;
   status: OrderStatus;
   createdAt: string;
@@ -39,6 +44,7 @@ export interface EscrowOrder {
   credentials?: string;
   disputeEvidenceUrl?: string;
   txHash: string;
+  sellerPaidTx?: string;
 }
 
 export const INITIAL_LISTINGS: Listing[] = [];

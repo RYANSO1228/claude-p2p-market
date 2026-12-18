@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ShieldCheck,
   Wallet,
@@ -20,6 +20,9 @@ import {
   Upload,
   User,
   LogOut,
+  Trash2,
+  ExternalLink,
+  Copy,
 } from "lucide-react";
 import {
   AuthUser,
@@ -49,9 +52,6 @@ import {
   onChainResolveDispute,
 } from "@/lib/escrowContract";
 
-const shortAddr = (addr: string) =>
-  addr.length > 14 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
-
 const TIERS: ("All" | ClaudeTier)[] = [
   "All",
   "Claude Pro",
@@ -59,10 +59,17 @@ const TIERS: ("All" | ClaudeTier)[] = [
   "Claude Max 20x",
 ];
 
+const shortAddr = (addr: string) =>
+  addr.length > 14 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
+
+const PLATFORM_BSC_WALLET =
+  process.env.NEXT_PUBLIC_PLATFORM_BSC_WALLET ||
+  "0xd770d68447df342b9e533512f47acd2023e147a3";
+
 declare global {
   interface Window {
     ethereum?: {
-      request: (args: { method: string }) => Promise<string[]>;
+      request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
     };
   }
 }
@@ -70,30 +77,39 @@ declare global {
 export default function MarketplaceApp() {
   const [lang, setLang] = useState<Lang>("zh");
   const [activeTab, setActiveTab] = useState<"market" | "sell" | "orders">("market");
+
+  // Auth state
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
+
+  // Wallet state
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
+  const [showWalletModal, setShowWalletModal] = useState(false);
+
+  // Marketplace data
   const [listings, setListings] = useState<Listing[]>(INITIAL_LISTINGS);
   const [selectedTier, setSelectedTier] = useState<"All" | ClaudeTier>("All");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Modal states
+  // Buy modal state
   const [buyingListing, setBuyingListing] = useState<Listing | null>(null);
-  const [payMethod, setPayMethod] = useState<"contract" | "direct">("direct");
+  const [payMethod, setPayMethod] = useState<"contract" | "direct">("contract");
   const [directTxHash, setDirectTxHash] = useState("");
   const [agreedRules, setAgreedRules] = useState(false);
   const [txPending, setTxPending] = useState(false);
+
+  // Info modals
   const [showAntiBanGuide, setShowAntiBanGuide] = useState(false);
-  const [showWalletModal, setShowWalletModal] = useState(false);
-  const [manualWalletInput, setManualWalletInput] = useState("");
   const [viewingSeller, setViewingSeller] = useState<Listing | null>(null);
 
   // Orders state
   const [orders, setOrders] = useState<EscrowOrder[]>([]);
+  const [deliverCredsInput, setDeliverCredsInput] = useState<Record<number, string>>({});
   const [disputeUrlInput, setDisputeUrlInput] = useState<Record<number, string>>({});
   const [toast, setToast] = useState<string | null>(null);
 
@@ -112,91 +128,380 @@ export default function MarketplaceApp() {
 
   const t = DICT[lang];
 
-  useEffect(() => {
-    const savedUser = loadUserSession();
-    if (savedUser) setUser(savedUser);
-
-    fetch("/api/listings")
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d.listings)) setListings(d.listings);
-      })
-      .catch(() => {});
-
-    fetch("/api/orders")
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d.orders)) setOrders(d.orders);
-      })
-      .catch(() => {});
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+  const authHeaders = useCallback(
+    (u: AuthUser | null): Record<string, string> =>
+      u?.accessToken ? { Authorization: `Bearer ${u.accessToken}` } : {},
+    []
+  );
+
+  const fetchListings = useCallback(async () => {
+    try {
+      const r = await fetch("/api/listings", { cache: "no-store" });
+      const d = await r.json();
+      if (Array.isArray(d.listings)) setListings(d.listings);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const fetchOrders = useCallback(
+    async (u: AuthUser | null) => {
+      if (!u?.accessToken) {
+        setOrders([]);
+        setIsAdmin(false);
+        return;
+      }
+      try {
+        const r = await fetch("/api/orders", {
+          headers: authHeaders(u),
+          cache: "no-store",
+        });
+        const d = await r.json();
+        if (Array.isArray(d.orders)) setOrders(d.orders);
+        setIsAdmin(Boolean(d.isAdmin));
+      } catch {
+        // ignore
+      }
+    },
+    [authHeaders]
+  );
+
+  useEffect(() => {
+    const saved = loadUserSession();
+    if (saved) {
+      setUser(saved);
+      fetchOrders(saved);
+    }
+    fetchListings();
+  }, [fetchListings, fetchOrders]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authEmail.trim() || authPassword.length < 6) {
+      showToast(lang === "zh" ? "请输入有效邮箱且密码至少 6 位" : "Valid email & 6+ char password required");
+      return;
+    }
+    setAuthLoading(true);
+    if (authMode === "register") {
+      const res = await signUpWithEmail(authEmail.trim(), authPassword);
+      setAuthLoading(false);
+      if (res.error) {
+        showToast(res.error);
+      } else if (res.needsConfirm) {
+        showToast(
+          lang === "zh"
+            ? "注册成功，请去邮箱点击确认链接后再登录"
+            : "Signed up! Please confirm your email, then sign in."
+        );
+        setAuthMode("login");
+      } else if (res.user) {
+        setUser(res.user);
+        setShowAuthModal(false);
+        setAuthPassword("");
+        fetchOrders(res.user);
+        showToast(lang === "zh" ? `欢迎加入，${res.user.email}` : `Welcome, ${res.user.email}`);
+      }
+    } else {
+      const res = await signInWithEmail(authEmail.trim(), authPassword);
+      setAuthLoading(false);
+      if (res.error) {
+        showToast(res.error);
+      } else if (res.user) {
+        setUser(res.user);
+        setShowAuthModal(false);
+        setAuthPassword("");
+        fetchOrders(res.user);
+        showToast(lang === "zh" ? `登录成功：${res.user.email}` : `Signed in: ${res.user.email}`);
+      }
+    }
   };
 
-  const handleConnectWallet = async () => {
-    setShowWalletModal(true);
+  const handleLogout = () => {
+    clearUserSession();
+    setUser(null);
+    setOrders([]);
+    setIsAdmin(false);
+    showToast(lang === "zh" ? "已退出账号" : "Signed out");
   };
 
   const connectInjectedWallet = async () => {
     if (typeof window !== "undefined" && window.ethereum) {
       try {
         await ensureTargetNetwork();
-        const eth = window.ethereum as {
-          request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-        };
         try {
-          await eth.request({
+          await window.ethereum.request({
             method: "wallet_requestPermissions",
             params: [{ eth_accounts: {} }],
           });
         } catch {
-          // Some wallets don't support wallet_requestPermissions; fallback to eth_requestAccounts
+          // fallback
         }
-        const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
+        const accounts = (await window.ethereum.request({
+          method: "eth_requestAccounts",
+        })) as string[];
         if (accounts && accounts[0]) {
           setWalletAddress(accounts[0]);
           setShowWalletModal(false);
           showToast(
             lang === "zh"
-              ? `已连接 BSC 钱包: ${shortAddr(accounts[0])}`
+              ? `已连接 BSC 钱包：${shortAddr(accounts[0])}`
               : `BSC Wallet connected: ${shortAddr(accounts[0])}`
           );
           return;
         }
       } catch {
-        showToast(
-          lang === "zh" ? "钱包连接已取消，请重试" : "Wallet connection cancelled"
-        );
+        showToast(lang === "zh" ? "钱包连接已取消" : "Wallet connection cancelled");
         return;
       }
     }
     showToast(
       lang === "zh"
-        ? "当前浏览器未装插件，请用下方【手机扫码】或【粘贴 BSC 地址】"
-        : "No browser extension found. Scan QR with mobile wallet or paste BSC address below."
+        ? "未检测到浏览器钱包插件，请改用手机 WalletConnect 扫码"
+        : "No browser extension detected. Use WalletConnect QR instead."
     );
   };
 
-  const connectManualAddress = () => {
-    const addr = manualWalletInput.trim();
-    if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+  const handlePublishListing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.accessToken) {
+      setShowAuthModal(true);
+      showToast(lang === "zh" ? "请先登录后再上架" : "Please sign in first");
+      return;
+    }
+    const payoutAddr = (sellPayoutAddress.trim() || walletAddress || "").trim();
+    if (!/^0x[a-fA-F0-9]{40}$/.test(payoutAddr)) {
       showToast(
         lang === "zh"
-          ? "请输入有效的 BSC 钱包地址（0x 开头，共 42 位）"
-          : "Please enter a valid 42-char BSC address starting with 0x"
+          ? "请填写有效的 BSC 收款地址（0x 开头，共 42 位）"
+          : "Enter a valid 42-char BSC payout address"
       );
       return;
     }
-    setWalletAddress(addr);
-    setShowWalletModal(false);
-    showToast(
-      lang === "zh"
-        ? `已绑定收款地址: ${shortAddr(addr)}（可直接上架账号）`
-        : `Bound payout address: ${shortAddr(addr)}`
-    );
+    const price = parseFloat(sellPrice);
+    if (isNaN(price) || price <= 0) return;
+
+    try {
+      const res = await fetch("/api/listings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(user),
+        },
+        body: JSON.stringify({
+          tier: sellTier,
+          planName: sellPlan.trim() || sellTier,
+          region: sellRegion,
+          priceUsdt: price,
+          expiryDate: sellExpiry,
+          deliveryType: sellDelivery,
+          sellerAddress: payoutAddr,
+          sellerName: sellNickname.trim() || user.email.split("@")[0],
+          sellerTelegram: sellTelegram.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "上架失败");
+        return;
+      }
+      setListings((prev) => [data.listing, ...prev]);
+      setActiveTab("market");
+      showToast(lang === "zh" ? "账号已上架（7 天自动过期）" : "Listing published");
+    } catch {
+      showToast(lang === "zh" ? "网络异常，请重试" : "Network error");
+    }
+  };
+
+  const handleRemoveListing = async (id: string) => {
+    if (!user?.accessToken) return;
+    try {
+      const res = await fetch(`/api/listings?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: authHeaders(user),
+      });
+      if (res.ok) {
+        setListings((prev) => prev.filter((l) => l.id !== id));
+        showToast(lang === "zh" ? "商品已下架" : "Listing removed");
+      } else {
+        const d = await res.json();
+        showToast(d.error || "下架失败");
+      }
+    } catch {
+      showToast("操作失败");
+    }
+  };
+
+  const handleContractOrder = async () => {
+    if (!buyingListing || !agreedRules || txPending) return;
+    if (!user?.accessToken) {
+      setShowAuthModal(true);
+      showToast(lang === "zh" ? "请先登录账号，确保只有你能查看交付的账密" : "Please sign in first");
+      return;
+    }
+    if (!walletAddress) {
+      setShowWalletModal(true);
+      return;
+    }
+    if (walletAddress.toLowerCase() === buyingListing.sellerAddress.toLowerCase()) {
+      showToast(lang === "zh" ? "不能购买自己上架的账号" : "Cannot buy your own listing");
+      return;
+    }
+
+    setTxPending(true);
+    try {
+      const { txHash } = await onChainCreateOrder(
+        buyingListing.sellerAddress,
+        buyingListing.priceUsdt,
+        buyingListing.id,
+        (m) => showToast(m)
+      );
+
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(user),
+        },
+        body: JSON.stringify({
+          listingId: buyingListing.id,
+          buyerAddress: walletAddress,
+          txHash,
+          payMethod: "contract",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "订单记录核验失败");
+        return;
+      }
+      setOrders((prev) => [data.order, ...prev]);
+      setBuyingListing(null);
+      setAgreedRules(false);
+      setActiveTab("orders");
+      showToast(
+        lang === "zh"
+          ? `✅ 链上核验通过！已锁入 ${data.order.amountUsdt} USDT，等待卖家发货。`
+          : `✅ On-chain verified! Locked ${data.order.amountUsdt} USDT.`
+      );
+    } catch (err: unknown) {
+      const msg =
+        (err as { shortMessage?: string; message?: string })?.shortMessage ||
+        (err as { message?: string })?.message ||
+        "Transaction failed";
+      showToast(lang === "zh" ? `链上交易未完成：${msg}` : `Tx failed: ${msg}`);
+    } finally {
+      setTxPending(false);
+    }
+  };
+
+  const handleDirectOrder = async () => {
+    if (!buyingListing || !agreedRules || txPending) return;
+    if (!user?.accessToken) {
+      setShowAuthModal(true);
+      showToast(lang === "zh" ? "请先登录账号再提交订单" : "Please sign in first");
+      return;
+    }
+    const cleanHash = directTxHash.trim();
+    if (!/^0x[a-fA-F0-9]{64}$/.test(cleanHash)) {
+      showToast(
+        lang === "zh"
+          ? "请粘贴完整的 66 位 BSC 交易哈希（0x 开头），系统将自动链上核验到账"
+          : "Paste the full 66-char BSC TxHash (0x...) for automatic on-chain verification"
+      );
+      return;
+    }
+
+    setTxPending(true);
+    try {
+      showToast(lang === "zh" ? "正在通过 BSC 主网节点核验转账..." : "Verifying BSC transfer...");
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(user),
+        },
+        body: JSON.stringify({
+          listingId: buyingListing.id,
+          buyerAddress: walletAddress || user.email,
+          txHash: cleanHash,
+          payMethod: "direct",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "链上核验未通过");
+        return;
+      }
+      setOrders((prev) => [data.order, ...prev]);
+      setBuyingListing(null);
+      setAgreedRules(false);
+      setDirectTxHash("");
+      setActiveTab("orders");
+      showToast(
+        lang === "zh"
+          ? "✅ BSC 链上到账核验通过！已创建担保订单，等待卖家发货。"
+          : "✅ BSC transfer verified! Order created."
+      );
+    } catch {
+      showToast(lang === "zh" ? "提交失败，请重试" : "Submission failed");
+    } finally {
+      setTxPending(false);
+    }
+  };
+
+  const callOrderAction = async (
+    order: EscrowOrder,
+    action: "deliver" | "confirm" | "dispute" | "resolve_refund" | "resolve_release",
+    extra?: { credentials?: string; disputeEvidenceUrl?: string }
+  ) => {
+    if (!user?.accessToken) return;
+    try {
+      if (order.payMethod === "contract" && order.onChainOrderId) {
+        if (action === "deliver") {
+          showToast(lang === "zh" ? "请在钱包确认链上发货..." : "Confirm delivery on-chain...");
+          await onChainMarkDelivered(order.onChainOrderId);
+        } else if (action === "confirm") {
+          showToast(lang === "zh" ? "请在钱包确认放款..." : "Confirm payout on-chain...");
+          await onChainConfirmDelivery(order.onChainOrderId);
+        } else if (action === "dispute" && extra?.disputeEvidenceUrl) {
+          showToast(lang === "zh" ? "请在钱包确认发起争议..." : "Confirm dispute on-chain...");
+          await onChainRaiseDispute(order.onChainOrderId, extra.disputeEvidenceUrl);
+        } else if (action === "resolve_refund") {
+          showToast(lang === "zh" ? "请在管理员钱包确认退款..." : "Confirm refund on-chain...");
+          await onChainResolveDispute(order.onChainOrderId, true);
+        } else if (action === "resolve_release") {
+          showToast(lang === "zh" ? "请在管理员钱包确认放款..." : "Confirm release on-chain...");
+          await onChainResolveDispute(order.onChainOrderId, false);
+        }
+      }
+
+      const res = await fetch("/api/orders", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(user),
+        },
+        body: JSON.stringify({ id: order.id, action, ...extra }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "操作失败");
+        return;
+      }
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? data.order : o)));
+      showToast(lang === "zh" ? "✅ 状态已更新" : "✅ Order updated");
+    } catch (err: unknown) {
+      const msg =
+        (err as { shortMessage?: string; message?: string })?.shortMessage ||
+        (err as { message?: string })?.message ||
+        "操作失败";
+      showToast(msg);
+    }
   };
 
   const filteredListings = listings.filter((item) => {
@@ -211,534 +516,216 @@ export default function MarketplaceApp() {
     return matchTier && matchQuery;
   });
 
-  const PLATFORM_BSC_WALLET =
-    process.env.NEXT_PUBLIC_PLATFORM_BSC_WALLET ||
-    "0xd770d68447df342b9e533512f47acd2023e147a3";
-
-  const handleDirectTransferOrder = async () => {
-    if (!buyingListing || !agreedRules || txPending) return;
-    const hash = directTxHash.trim();
-    if (hash.length < 6) {
-      showToast(
-        lang === "zh"
-          ? "请先填写你的 USDT 转账哈希（或交易单号后 6 位）"
-          : "Please enter your USDT transfer TxHash (at least 6 chars)"
-      );
-      return;
-    }
-
-    setTxPending(true);
-    try {
-      const buyerId = user?.email || walletAddress || "Direct_Buyer";
-      let createdOrder: EscrowOrder | null = null;
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          listing: buyingListing,
-          buyerAddress: buyerId,
-          txHash: `DIRECT-BSC:${hash}`,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        createdOrder = data.order;
-      }
-
-      const newOrder: EscrowOrder = createdOrder || {
-        id: orders.length + 1,
-        listing: buyingListing,
-        buyerAddress: buyerId,
-        amountUsdt: buyingListing.priceUsdt,
-        status: "Funded",
-        createdAt: new Date().toISOString(),
-        txHash: `DIRECT-BSC:${hash}`,
-      };
-      setOrders([newOrder, ...orders]);
-      setBuyingListing(null);
-      setAgreedRules(false);
-      setDirectTxHash("");
-      setActiveTab("orders");
-      showToast(
-        lang === "zh"
-          ? `✅ 直转担保订单已提交！平台核对到账后将立刻通知卖家发货。`
-          : `✅ Direct escrow order submitted! Seller will deliver once verified.`
-      );
-    } catch {
-      showToast(lang === "zh" ? "提交失败，请重试" : "Submission failed, please retry");
-    } finally {
-      setTxPending(false);
-    }
-  };
-
-  const handleCreateOrder = async () => {
-    if (!buyingListing || !agreedRules || txPending) return;
-    if (!walletAddress) {
-      await handleConnectWallet();
-      return;
-    }
-    if (
-      walletAddress.toLowerCase() === buyingListing.sellerAddress.toLowerCase()
-    ) {
-      showToast(
-        lang === "zh"
-          ? "不能购买自己上架的账号，请切换另一个钱包测试下单！"
-          : "You cannot buy your own listing. Please switch to another wallet."
-      );
-      return;
-    }
-
-    setTxPending(true);
-    try {
-      const { txHash, onChainOrderId } = await onChainCreateOrder(
-        buyingListing.sellerAddress,
-        buyingListing.priceUsdt,
-        buyingListing.id,
-        (statusMsg) => showToast(statusMsg)
-      );
-
-      let createdOrder: EscrowOrder | null = null;
-      try {
-        const res = await fetch("/api/orders", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            listing: buyingListing,
-            buyerAddress: walletAddress,
-            txHash,
-            onChainOrderId,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          createdOrder = data.order;
-        }
-      } catch {
-        // Fallback
-      }
-
-      const newOrder: EscrowOrder = createdOrder || {
-        id: orders.length + 1,
-        onChainOrderId,
-        listing: buyingListing,
-        buyerAddress: walletAddress,
-        amountUsdt: buyingListing.priceUsdt,
-        status: "Funded",
-        createdAt: new Date().toLocaleTimeString(),
-        txHash,
-      };
-      setOrders([newOrder, ...orders]);
-      setBuyingListing(null);
-      setAgreedRules(false);
-      setActiveTab("orders");
-      showToast(
-        lang === "zh"
-          ? `✅ 链上锁 U 成功！已锁入 ${newOrder.amountUsdt} USDT 到合约 #${onChainOrderId}`
-          : `✅ Locked ${newOrder.amountUsdt} USDT on-chain (Order #${onChainOrderId})`
-      );
-    } catch (err: unknown) {
-      const msg = (err as { shortMessage?: string; message?: string })?.shortMessage ||
-        (err as { message?: string })?.message ||
-        "Transaction failed";
-      showToast(lang === "zh" ? `链上交易未完成：${msg}` : `On-chain tx failed: ${msg}`);
-    } finally {
-      setTxPending(false);
-    }
-  };
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authEmail.trim() || authPassword.length < 6) {
-      showToast(lang === "zh" ? "请输入邮箱且密码至少 6 位" : "Enter valid email & 6+ char password");
-      return;
-    }
-    setAuthLoading(true);
-    if (authMode === "register") {
-      const res = await signUpWithEmail(authEmail.trim(), authPassword);
-      setAuthLoading(false);
-      if (res.error) {
-        showToast(res.error);
-      } else if (res.needsConfirm) {
-        showToast(
-          lang === "zh"
-            ? "注册成功！请去邮箱点击确认链接后再登录"
-            : "Signed up! Please check your email to confirm, then sign in."
-        );
-        setAuthMode("login");
-      } else if (res.user) {
-        setUser(res.user);
-        setShowAuthModal(false);
-        setAuthPassword("");
-        showToast(lang === "zh" ? `欢迎加入，${res.user.email}` : `Welcome, ${res.user.email}`);
-      }
-    } else {
-      const res = await signInWithEmail(authEmail.trim(), authPassword);
-      setAuthLoading(false);
-      if (res.error) {
-        showToast(res.error);
-      } else if (res.user) {
-        setUser(res.user);
-        setShowAuthModal(false);
-        setAuthPassword("");
-        showToast(lang === "zh" ? `登录成功：${res.user.email}` : `Signed in: ${res.user.email}`);
-      }
-    }
-  };
-
-  const handleLogout = () => {
-    clearUserSession();
-    setUser(null);
-    showToast(lang === "zh" ? "已退出账号登录" : "Signed out");
-  };
-
-  const handlePublishListing = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) {
-      setShowAuthModal(true);
-      showToast(lang === "zh" ? "请先登录账号后再上架！" : "Please sign in first!");
-      return;
-    }
-    const payoutAddr = (sellPayoutAddress.trim() || walletAddress || "").trim();
-    if (!/^0x[a-fA-F0-9]{40}$/.test(payoutAddr)) {
-      showToast(
-        lang === "zh"
-          ? "请填写有效的 BSC 收款钱包地址（0x 开头，共 42 位）"
-          : "Please enter a valid 42-char BSC payout address"
-      );
-      return;
-    }
-    const price = parseFloat(sellPrice);
-    if (isNaN(price) || price <= 0) return;
-
-    const payload = {
-      tier: sellTier,
-      planName: sellPlan.trim() || sellTier,
-      region: sellRegion,
-      priceUsdt: price,
-      expiryDate: sellExpiry,
-      deliveryType: sellDelivery,
-      warranty: "first_login_only" as const,
-      sellerAddress: payoutAddr,
-      sellerName: sellNickname.trim() || user.email.split("@")[0],
-      sellerTelegram: sellTelegram.trim(),
-    };
-
-    let createdListing: Listing | null = null;
-    try {
-      const res = await fetch("/api/listings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        createdListing = data.listing;
-      }
-    } catch {
-      // Fallback
-    }
-
-    const newListing: Listing = createdListing || {
-      id: `CLD-${1006 + listings.length}`,
-      ...payload,
-      originalPriceUsdt: Math.round(price * 1.3),
-      sellerRating: 5.0,
-      sellerDeals: 1,
-      verifiedSeller: true,
-      createdAt: lang === "zh" ? "刚刚" : "Just now",
-      expiresInDays: 7,
-    };
-
-    setListings([newListing, ...listings]);
-    setActiveTab("market");
-    showToast(
-      lang === "zh"
-        ? "账号已上架（7 天后自动下架防僵尸帖）"
-        : "Listing published (auto-expires in 7 days)"
-    );
-  };
-
-  const updateOrder = (id: number, updater: (o: EscrowOrder) => EscrowOrder) => {
-    let patched: EscrowOrder | null = null;
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id !== id) return o;
-        patched = updater(o);
-        return patched;
-      })
-    );
-    if (patched) {
-      const { status, deliveredAt, credentials, disputeEvidenceUrl } = patched as EscrowOrder;
-      fetch("/api/orders", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id,
-          patch: { status, deliveredAt, credentials, disputeEvidenceUrl },
-        }),
-      }).catch(() => {});
-    }
-  };
-
-  const warrantyLabel = () => t.warrantyFirstLogin;
-
   return (
-    <div className="min-h-screen liquid-bg text-[#1d1d1f]">
-      {/* Liquid Glass Floating Toast */}
+    <div className="min-h-screen bg-[#faf9f5] text-[#141413]">
+      {/* Toast */}
       {toast && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 rounded-full liquid-glass-strong px-5 py-3 text-sm font-medium text-[#1d1d1f]">
-          <CheckCircle2 className="h-4 w-4 text-[#34c759] shrink-0" />
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 rounded-xl border border-black/10 bg-[#141413] px-5 py-3.5 text-sm font-medium text-[#faf9f5] shadow-xl">
+          <CheckCircle2 className="h-4 w-4 text-[#d97757] shrink-0" />
           <span>{toast}</span>
         </div>
       )}
 
-      {/* Floating Liquid Glass Apple Navbar */}
-      <div className="sticky top-3 z-30 mx-auto max-w-6xl px-4">
-        <header className="liquid-glass rounded-full px-5 py-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#1d1d1f] text-base font-semibold text-white shadow-sm">
-                C
-              </div>
-              <div className="flex items-baseline gap-2.5">
-                <span className="text-xl font-semibold tracking-tight text-[#1d1d1f]">
-                  ClaudeHub
-                </span>
-                <span className="hidden text-sm font-medium text-[#6e6e73] sm:inline">
-                  USDT Escrow
-                </span>
-              </div>
+      {/* Editorial Sticky Header */}
+      <header className="sticky top-0 z-30 border-b border-black/[0.08] bg-[#faf9f5]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#d97757] font-editorial text-lg font-bold text-white">
+              C
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setShowAntiBanGuide(true)}
-                className="rounded-full px-4 py-2 text-sm font-medium text-[#1d1d1f] hover:bg-white/60 transition"
-              >
-                {lang === "zh" ? "防封指南" : "Anti-Ban"}
-              </button>
-
-              <button
-                onClick={() => setLang(lang === "zh" ? "en" : "zh")}
-                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-medium text-[#6e6e73] hover:bg-white/60 hover:text-[#1d1d1f] transition"
-              >
-                <Globe className="h-4 w-4" />
-                {lang === "zh" ? "EN" : "中文"}
-              </button>
-
-              {user ? (
-                <>
-                  <button
-                    onClick={handleConnectWallet}
-                    className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                      walletAddress
-                        ? "bg-white/75 border border-white text-[#1b5e20] shadow-sm"
-                        : "bg-white/75 border border-white text-[#1d1d1f] hover:bg-white"
-                    }`}
-                  >
-                    <Wallet className="h-3.5 w-3.5" />
-                    {walletAddress ? shortAddr(walletAddress) : t.connectWallet}
-                  </button>
-
-                  <div className="flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1.5 text-xs font-medium text-[#1d1d1f]">
-                    <User className="h-3.5 w-3.5 text-[#0071e3]" />
-                    <span className="max-w-[110px] truncate">{user.email}</span>
-                    <button
-                      type="button"
-                      onClick={handleLogout}
-                      title={lang === "zh" ? "退出登录" : "Sign Out"}
-                      className="ml-1 flex items-center gap-0.5 rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] text-[#ff3b30] hover:bg-[#ff3b30] hover:text-white transition"
-                    >
-                      <LogOut className="h-3 w-3" />
-                      {lang === "zh" ? "退出" : "Out"}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <button
-                  onClick={() => {
-                    setAuthMode("login");
-                    setShowAuthModal(true);
-                  }}
-                  className="flex items-center gap-1.5 rounded-full liquid-btn-primary px-5 py-2 text-sm font-medium text-white"
-                >
-                  <User className="h-4 w-4" />
-                  {lang === "zh" ? "登录 / 注册" : "Sign In"}
-                </button>
-              )}
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-editorial text-xl font-semibold tracking-tight text-[#141413]">
+                ClaudeHub
+              </span>
+              <span className="hidden rounded border border-black/10 bg-[#f2efe9] px-2 py-0.5 text-xs font-medium text-[#5e5c57] sm:inline">
+                BSC USDT Escrow
+              </span>
             </div>
           </div>
-        </header>
-      </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowAntiBanGuide(true)}
+              className="rounded-lg px-3 py-2 text-sm font-medium text-[#5e5c57] hover:bg-black/[0.04] hover:text-[#141413] transition"
+            >
+              {lang === "zh" ? "防封指南" : "Anti-Ban"}
+            </button>
+
+            <button
+              onClick={() => setLang(lang === "zh" ? "en" : "zh")}
+              className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-medium text-[#5e5c57] hover:bg-black/[0.04] hover:text-[#141413] transition"
+            >
+              <Globe className="h-4 w-4" />
+              {lang === "zh" ? "EN" : "中文"}
+            </button>
+
+            {user ? (
+              <>
+                <button
+                  onClick={() => setShowWalletModal(true)}
+                  className="hidden sm:flex items-center gap-1.5 rounded-lg border border-black/10 bg-white px-3 py-1.5 text-xs font-medium text-[#141413] hover:border-black/25 transition"
+                >
+                  <Wallet className="h-3.5 w-3.5 text-[#d97757]" />
+                  {walletAddress ? shortAddr(walletAddress) : t.connectWallet}
+                </button>
+                <div className="flex items-center gap-2 rounded-lg border border-black/10 bg-white px-3 py-1.5 text-xs font-medium">
+                  <span className="max-w-[110px] truncate text-[#141413]">{user.email}</span>
+                  {isAdmin && (
+                    <span className="rounded bg-[#d97757]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#c56546]">
+                      ADMIN
+                    </span>
+                  )}
+                  <button
+                    onClick={handleLogout}
+                    className="flex items-center gap-0.5 text-[#8a8780] hover:text-[#b91c1c] transition"
+                    title={lang === "zh" ? "退出登录" : "Sign out"}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button
+                onClick={() => {
+                  setAuthMode("login");
+                  setShowAuthModal(true);
+                }}
+                className="flex items-center gap-1.5 rounded-lg btn-ink px-4 py-2 text-sm font-medium"
+              >
+                <User className="h-4 w-4" />
+                {lang === "zh" ? "登录 / 注册" : "Sign In"}
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
 
       <main className="mx-auto max-w-6xl px-5 py-12">
-        {/* Apple-style Minimalist Hero */}
-        <section className="mx-auto max-w-3xl text-center mb-10">
-          <div className="mb-4 inline-flex items-center gap-1.5 rounded-full liquid-glass px-4 py-1.5 text-sm font-semibold text-[#1b5e20]">
-            <ShieldCheck className="h-4 w-4 text-[#1b5e20]" />
+        {/* Editorial Hero */}
+        <section className="mx-auto max-w-3xl text-center">
+          <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-[#d97757]/30 bg-[#d97757]/10 px-4 py-1.5 text-xs font-semibold text-[#b85637]">
+            <ShieldCheck className="h-3.5 w-3.5" />
             {t.heroBadge}
           </div>
-          <h1 className="text-4xl font-semibold tracking-tight text-[#1d1d1f] sm:text-5xl leading-[1.15]">
+          <h1 className="font-editorial text-4xl font-semibold tracking-tight text-[#141413] sm:text-5xl leading-[1.16]">
             {t.heroTitle}
           </h1>
-          <p className="mt-4 text-base leading-relaxed text-[#515154] sm:text-xl">
+          <p className="mt-5 text-base leading-relaxed text-[#5e5c57] sm:text-lg">
             {t.heroDesc}
           </p>
-          <div className="mt-5 flex justify-center">
+
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <a
               href={ESCROW_BSCSCAN_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-full liquid-glass px-4 py-1.5 text-xs font-medium text-[#1d1d1f] hover:bg-white/80 transition"
+              className="inline-flex items-center gap-2 rounded-full border border-black/10 bg-white px-4 py-2 text-xs font-medium text-[#141413] hover:border-black/25 transition"
             >
-              <span className="h-2 w-2 rounded-full bg-[#34c759]" />
-              <span>
-                {lang === "zh" ? "BSC 主网担保合约已上线：" : "Live BSC Escrow Contract:"}
-              </span>
-              <code className="font-mono text-[#0071e3]">
-                {ESCROW_CONTRACT_ADDRESS.slice(0, 6)}...{ESCROW_CONTRACT_ADDRESS.slice(-4)}
-              </code>
-              <span className="text-[#6e6e73]">↗ BscScan</span>
+              <span className="h-2 w-2 rounded-full bg-[#16a34a]" />
+              <span>{lang === "zh" ? "BSC 主网开源合约" : "BSC Mainnet Escrow"}</span>
+              <code className="font-mono text-[#d97757]">{shortAddr(ESCROW_CONTRACT_ADDRESS)}</code>
+              <ExternalLink className="h-3 w-3 text-[#8a8780]" />
             </a>
           </div>
         </section>
 
-        {/* Security-First Highlight Strip */}
-        <section className="mb-10 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        {/* 4 Core Security Guarantees (Warm Editorial Grid) */}
+        <section className="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
             {
               icon: Lock,
-              color: "text-[#0071e3] bg-[#e3f2fd]",
-              title: lang === "zh" ? "平台 0 托管资金" : "0% Platform Custody",
+              title: lang === "zh" ? "链上真实核验" : "On-Chain Verified",
               desc:
                 lang === "zh"
-                  ? "USDT 全程锁在链上合约，无管理员提币后门，杜绝跑路。"
-                  : "USDT locked on-chain with zero admin backdoors.",
+                  ? "每一笔下单均经 BSC 主网节点实时核验哈希，杜绝假转账与重放。"
+                  : "Every order is verified directly against BSC Mainnet receipts.",
             },
             {
               icon: ShieldCheck,
-              color: "text-[#1b5e20] bg-[#e8f5e9]",
-              title: lang === "zh" ? "不发货 24h 自助退" : "24h Auto-Refund",
+              title: lang === "zh" ? "账密仅买家可见" : "Private Delivery",
               desc:
                 lang === "zh"
-                  ? "卖家超时未发货，买家可直接在合约自助 100% 退回 USDT。"
-                  : "Self-refund 100% on-chain if seller fails to deliver in 24h.",
+                  ? "开启数据库行级隔离，订单与发货账密仅买卖双方本人登录后可见。"
+                  : "Row-level isolated orders—credentials are visible only to the buyer & seller.",
             },
             {
               icon: Clock,
-              color: "text-[#7b1fa2] bg-[#f3e5f5]",
               title: lang === "zh" ? "确认秒到 · 最晚 60 分" : "Instant or 60m Payout",
               desc:
                 lang === "zh"
-                  ? "登录即完成交付，点确认立刻到账，最晚 60 分钟自动放款。"
-                  : "Instant payout on confirm, or auto-release in 60m max.",
+                  ? "首登 claude.ai 确认为 Pro 即完成交付，点确认秒到账或 60 分钟自动放款。"
+                  : "Instant payout on confirm, or auto-release after 60m max.",
             },
             {
               icon: Scale,
-              color: "text-[#e65100] bg-[#fff3e0]",
-              title: lang === "zh" ? "录屏 30 秒极速仲裁" : "30s Video Arbitration",
+              title: lang === "zh" ? "录屏 30 秒仲裁" : "30s Video Arbitration",
               desc:
                 lang === "zh"
-                  ? "一镜到底首登录屏为唯一凭证，非黑即白，防假号防白嫖。"
-                  : "Uncut first-login video proof stops both fake accounts & chargebacks.",
+                  ? "一镜到底首登录屏为唯一凭证；卖家 24h 不发货买家可链上自助 100% 退 U。"
+                  : "Uncut first-login video proof + 24h self-refund if undelivered.",
             },
           ].map((item) => {
             const Icon = item.icon;
             return (
-              <div
-                key={item.title}
-                className="flex items-start gap-3.5 rounded-[24px] liquid-glass p-5"
-              >
-                <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${item.color}`}
-                >
-                  <Icon className="h-5 w-5" />
+              <div key={item.title} className="rounded-2xl editorial-card p-5">
+                <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[#f2efe9] text-[#d97757]">
+                  <Icon className="h-4 w-4" />
                 </div>
-                <div>
-                  <div className="text-sm font-semibold text-[#1d1d1f]">{item.title}</div>
-                  <div className="mt-1 text-xs leading-relaxed text-[#515154]">{item.desc}</div>
-                </div>
+                <h3 className="text-sm font-semibold text-[#141413]">{item.title}</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#5e5c57]">{item.desc}</p>
               </div>
             );
           })}
         </section>
 
-        {/* Visual 4-Step Trading Flow Diagram (Liquid Glass) */}
-        <section className="mb-12 rounded-[32px] liquid-glass p-6 sm:p-8">
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-lg font-semibold tracking-tight text-[#1d1d1f] sm:text-xl">
-                {lang === "zh" ? "USDT 智能合约担保交易流程" : "How Non-Custodial USDT Escrow Works"}
-              </h2>
-              <p className="mt-1 text-sm text-[#6e6e73]">
-                {lang === "zh"
-                  ? "资金全程锁在链上合约，平台 0 托管，成交自动分账"
-                  : "Funds stay locked on-chain with zero platform custody"}
-              </p>
-            </div>
-            <span className="rounded-full bg-white/70 border border-white px-4 py-1.5 text-xs font-semibold text-[#1b5e20] shadow-sm">
-              {lang === "zh" ? "🎉 上线首月 0% 手续费 · 100% 归卖家" : "🎉 Launch Month: 0% Fee · 100% to Seller"}
+        {/* Clean 4-Step Flow Strip */}
+        <section className="mt-8 rounded-2xl border border-black/[0.08] bg-[#f2efe9]/70 p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-editorial text-lg font-semibold text-[#141413]">
+              {lang === "zh" ? "交易流程（4 步完成）" : "How It Works in 4 Steps"}
+            </h2>
+            <span className="text-xs font-semibold text-[#b85637]">
+              {lang === "zh" ? "首月 0% 手续费 · 100% 归卖家" : "Launch Month: 0% Fee"}
             </span>
           </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-4 relative">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             {[
               {
-                step: "01",
+                num: "01",
                 icon: Upload,
-                title: lang === "zh" ? "卖家上架账号" : "Seller Lists",
-                desc:
-                  lang === "zh"
-                    ? "结构化填写 Claude 套餐、地区、到期日与原邮信息，免费上架。"
-                    : "List Claude tier, region, expiry, and original email details.",
+                title: lang === "zh" ? "卖家登录上架" : "Seller Lists",
+                desc: lang === "zh" ? "填 BSC 收款地址免费上架 Claude Pro。" : "List Claude Pro with BSC payout address.",
               },
               {
-                step: "02",
+                num: "02",
                 icon: Lock,
-                title: lang === "zh" ? "买家锁 U 担保" : "Lock USDT",
-                desc:
-                  lang === "zh"
-                    ? "买家勾选 3 条仲裁铁律，USDT 直接锁入智能合约，不进平台口袋。"
-                    : "Buyer locks USDT directly into the smart contract escrow.",
+                title: lang === "zh" ? "链上锁 U 核验" : "Verified USDT Lock",
+                desc: lang === "zh" ? "智能合约锁 U 或直转 BSC 核验哈希。" : "Lock USDT on-chain or verify BEP20 TxHash.",
               },
               {
-                step: "03",
+                num: "03",
                 icon: KeyRound,
-                title: lang === "zh" ? "发货 & 60 分钟验号" : "Deliver & 60m Verify",
-                desc:
-                  lang === "zh"
-                    ? "卖家交付账密，买家开启一镜到底录屏，在 60 分钟内登录 claude.ai 核验套餐。"
-                    : "Seller delivers credentials; buyer verifies with uncut video within 60 minutes.",
+                title: lang === "zh" ? "私有发货 & 60 分验号" : "Deliver & 60m Verify",
+                desc: lang === "zh" ? "卖家填真实账密，买家录屏登 claude.ai。" : "Seller enters credentials; buyer verifies in 60m.",
               },
               {
-                step: "04",
+                num: "04",
                 icon: CheckCircle2,
-                title: lang === "zh" ? "确认秒到 / 最晚 60 分到账" : "Instant or 60m Payout",
-                desc:
-                  lang === "zh"
-                    ? "验号点确认立刻提前到卖家手上，或最晚 60 分钟自动到账（首月 0% 手续费，100% 归卖家）；异常凭录屏 30 秒退款。"
-                    : "Seller gets paid instantly on buyer confirm, or automatically within 60m max (0% launch month fee).",
+                title: lang === "zh" ? "秒到账 / 极速仲裁" : "Instant Settlement",
+                desc: lang === "zh" ? "点确认立刻到账，异常凭录屏 30 秒退 U。" : "Instant payout on confirm, or 30s dispute refund.",
               },
-            ].map((node, idx) => {
-              const Icon = node.icon;
+            ].map((s, i) => {
+              const Icon = s.icon;
               return (
-                <div key={node.step} className="relative flex flex-col">
-                  <div className="flex-1 rounded-2xl liquid-tile p-5">
-                    <div className="mb-3 flex items-center justify-between">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-[#0071e3] shadow-sm">
-                        <Icon className="h-5 w-5" />
-                      </div>
-                      <span className="font-mono text-sm font-semibold text-[#86868b]">
-                        STEP {node.step}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-semibold text-[#1d1d1f]">{node.title}</h3>
-                    <p className="mt-1.5 text-sm leading-relaxed text-[#515154]">{node.desc}</p>
+                <div key={s.num} className="relative rounded-xl bg-white p-4 border border-black/[0.06]">
+                  <div className="flex items-center justify-between text-xs text-[#8a8780] mb-2">
+                    <Icon className="h-4 w-4 text-[#d97757]" />
+                    <span className="font-mono font-semibold">{s.num}</span>
                   </div>
-                  {idx < 3 && (
-                    <div className="hidden md:flex absolute -right-3.5 top-1/2 -translate-y-1/2 z-10 h-7 w-7 items-center justify-center rounded-full bg-white/90 border border-white text-[#6e6e73] shadow-md backdrop-blur">
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </div>
+                  <div className="text-sm font-semibold text-[#141413]">{s.title}</div>
+                  <div className="mt-1 text-xs text-[#5e5c57] leading-relaxed">{s.desc}</div>
+                  {i < 3 && (
+                    <ArrowRight className="hidden md:block absolute -right-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a8780] bg-[#faf9f5] rounded-full p-0.5 z-10" />
                   )}
                 </div>
               );
@@ -746,25 +733,25 @@ export default function MarketplaceApp() {
           </div>
         </section>
 
-        {/* Liquid Glass Segmented Control Navigation */}
-        <div className="mb-8 flex justify-center">
-          <div className="inline-flex rounded-full liquid-glass p-1.5">
+        {/* Clean Underline Tabs */}
+        <div className="mt-12 mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-black/[0.08]">
+          <div className="flex gap-6">
             <button
               onClick={() => setActiveTab("market")}
-              className={`rounded-full px-6 py-2.5 text-sm font-semibold transition ${
+              className={`pb-3.5 text-sm font-semibold border-b-2 transition ${
                 activeTab === "market"
-                  ? "bg-white text-[#1d1d1f] shadow-sm"
-                  : "text-[#515154] hover:text-[#1d1d1f]"
+                  ? "border-[#d97757] text-[#141413]"
+                  : "border-transparent text-[#8a8780] hover:text-[#141413]"
               }`}
             >
               {t.tabMarket} ({listings.length})
             </button>
             <button
               onClick={() => setActiveTab("sell")}
-              className={`flex items-center gap-1.5 rounded-full px-6 py-2.5 text-sm font-semibold transition ${
+              className={`flex items-center gap-1.5 pb-3.5 text-sm font-semibold border-b-2 transition ${
                 activeTab === "sell"
-                  ? "bg-white text-[#1d1d1f] shadow-sm"
-                  : "text-[#515154] hover:text-[#1d1d1f]"
+                  ? "border-[#d97757] text-[#141413]"
+                  : "border-transparent text-[#8a8780] hover:text-[#141413]"
               }`}
             >
               <Plus className="h-4 w-4" />
@@ -772,16 +759,16 @@ export default function MarketplaceApp() {
             </button>
             <button
               onClick={() => setActiveTab("orders")}
-              className={`flex items-center gap-1.5 rounded-full px-6 py-2.5 text-sm font-semibold transition ${
+              className={`flex items-center gap-1.5 pb-3.5 text-sm font-semibold border-b-2 transition ${
                 activeTab === "orders"
-                  ? "bg-white text-[#1d1d1f] shadow-sm"
-                  : "text-[#515154] hover:text-[#1d1d1f]"
+                  ? "border-[#d97757] text-[#141413]"
+                  : "border-transparent text-[#8a8780] hover:text-[#141413]"
               }`}
             >
               <ShieldCheck className="h-4 w-4" />
-              {t.tabOrders}
+              {lang === "zh" ? "我的担保订单" : "My Orders"}
               {orders.length > 0 && (
-                <span className="rounded-full bg-[#0071e3] px-2 py-0.5 text-xs text-white">
+                <span className="rounded-full bg-[#d97757] px-2 py-0.5 text-[11px] text-white">
                   {orders.length}
                 </span>
               )}
@@ -792,27 +779,26 @@ export default function MarketplaceApp() {
         {/* TAB 1: MARKETPLACE */}
         {activeTab === "market" && (
           <div>
-            {/* Filter & Search Bar */}
             <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap gap-2">
                 {TIERS.map((tier) => {
-                  const isComingSoon = tier === "Claude Max 5x" || tier === "Claude Max 20x";
+                  const isSoon = tier === "Claude Max 5x" || tier === "Claude Max 20x";
                   return (
                     <button
                       key={tier}
-                      disabled={isComingSoon}
-                      onClick={() => !isComingSoon && setSelectedTier(tier)}
-                      className={`rounded-full px-4 py-2 text-sm font-medium transition flex items-center gap-1.5 ${
-                        isComingSoon
-                          ? "bg-white/40 border border-black/[0.05] text-[#86868b] cursor-not-allowed"
+                      disabled={isSoon}
+                      onClick={() => !isSoon && setSelectedTier(tier)}
+                      className={`rounded-lg px-3.5 py-2 text-xs font-medium transition flex items-center gap-1.5 ${
+                        isSoon
+                          ? "border border-black/[0.05] bg-[#f2efe9]/60 text-[#8a8780] cursor-not-allowed"
                           : selectedTier === tier
-                            ? "bg-[#1d1d1f] text-white shadow-md"
-                            : "liquid-glass text-[#515154] hover:text-[#1d1d1f]"
+                            ? "bg-[#141413] text-[#faf9f5]"
+                            : "border border-black/10 bg-white text-[#5e5c57] hover:text-[#141413]"
                       }`}
                     >
                       <span>{tier === "All" ? t.allTiers : tier}</span>
-                      {isComingSoon && (
-                        <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10px] font-semibold text-[#6e6e73]">
+                      {isSoon && (
+                        <span className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[10px]">
                           {lang === "zh" ? "待上市" : "Soon"}
                         </span>
                       )}
@@ -820,120 +806,135 @@ export default function MarketplaceApp() {
                   );
                 })}
               </div>
-              <div className="relative w-full sm:w-80">
-                <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#86868b]" />
+
+              <div className="relative w-full sm:w-72">
+                <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8a8780]" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t.searchPlaceholder}
-                  className="w-full rounded-full liquid-glass py-2.5 pl-11 pr-4 text-sm text-[#1d1d1f] placeholder-[#86868b] focus:outline-none focus:ring-2 focus:ring-[#0071e3]/40 transition"
+                  className="w-full rounded-lg border border-black/10 bg-white py-2 pl-10 pr-4 text-sm text-[#141413] placeholder-[#8a8780] focus:border-[#d97757] focus:outline-none"
                 />
               </div>
             </div>
 
-            {/* Liquid Glass Product Cards or Launch Empty State */}
             {filteredListings.length === 0 ? (
-              <div className="mx-auto max-w-2xl rounded-[32px] liquid-glass p-10 text-center">
-                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-white/80 text-[#0071e3] shadow-sm">
-                  <Plus className="h-7 w-7" />
-                </div>
-                <span className="inline-block rounded-full bg-[#e8f5e9] px-3.5 py-1 text-xs font-semibold text-[#1b5e20]">
-                  {lang === "zh" ? "🎉 首批种子卖家招募中" : "🎉 Recruiting First Sellers"}
+              <div className="mx-auto max-w-xl rounded-2xl editorial-card p-10 text-center">
+                <span className="inline-block rounded-full bg-[#d97757]/10 px-3 py-1 text-xs font-semibold text-[#b85637]">
+                  {lang === "zh" ? "首批种子卖家招募中" : "Recruiting First Sellers"}
                 </span>
-                <h3 className="mt-3 text-2xl font-semibold tracking-tight text-[#1d1d1f]">
+                <h3 className="mt-3 font-editorial text-2xl font-semibold text-[#141413]">
                   {lang === "zh"
                     ? "上线首月 0% 手续费，成交 100% 归卖家"
-                    : "Launch Month: 0% Fee · 100% Payout to Sellers"}
+                    : "Launch Month: 0% Fee · 100% to Sellers"}
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#515154]">
+                <p className="mt-2 text-sm text-[#5e5c57] leading-relaxed">
                   {lang === "zh"
-                    ? "目前货架虚位以待。如果你手上有闲置的 Claude Pro 账号，立即成为第一批上架的卖家，60 分钟极速回款 USDT。"
-                    : "Have an idle Claude Pro account? Be among the first sellers to list with 0% fee and 60-minute USDT payout."}
+                    ? "目前货架虚位以待。如果你手上有闲置的 Claude Pro 账号，立即登录免费上架，60 分钟极速回款 USDT。"
+                    : "Have an idle Claude Pro account? Sign in and list free with 0% fee and 60m USDT payout."}
                 </p>
                 <button
                   onClick={() => setActiveTab("sell")}
-                  className="mt-6 rounded-full liquid-btn-primary px-7 py-3 text-sm font-medium text-white"
+                  className="mt-6 rounded-lg btn-terracotta px-6 py-2.5 text-sm font-medium"
                 >
-                  {lang === "zh" ? "立即免费上架我的 Claude Pro" : "List My Claude Pro Free"}
+                  {lang === "zh" ? "立即免费上架 Claude Pro" : "List Claude Pro Free"}
                 </button>
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-                {filteredListings.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-col justify-between rounded-[28px] liquid-glass liquid-card p-6"
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <span className="inline-block rounded-full bg-[#f5f5f7] px-3 py-1 text-xs font-semibold text-[#6e6e73]">
-                            {item.tier} · {item.region}
-                          </span>
-                          <h3 className="mt-3 text-lg font-semibold tracking-tight text-[#1d1d1f] leading-snug">
-                            {item.planName}
-                          </h3>
+                {filteredListings.map((item) => {
+                  const isOwner = Boolean(user && item.sellerUserId === user.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-col justify-between rounded-2xl editorial-card p-6"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <span className="inline-block rounded bg-[#f2efe9] px-2.5 py-0.5 text-xs font-medium text-[#5e5c57]">
+                              {item.tier} · {item.region}
+                            </span>
+                            <h3 className="mt-2.5 text-base font-semibold text-[#141413] leading-snug">
+                              {item.planName}
+                            </h3>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-2xl font-semibold tracking-tight text-[#141413]">
+                              {item.priceUsdt}
+                              <span className="ml-1 text-xs font-medium text-[#8a8780]">USDT</span>
+                            </div>
+                            <div className="text-xs text-[#8a8780] line-through">
+                              ${item.originalPriceUsdt}
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-right shrink-0">
-                          <div className="text-2xl font-semibold tracking-tight text-[#1d1d1f]">
-                            {item.priceUsdt}
-                            <span className="ml-1 text-sm font-medium text-[#6e6e73]">USDT</span>
-                          </div>
-                          <div className="text-xs text-[#86868b] line-through">
-                            ${item.originalPriceUsdt}
-                          </div>
+
+                        <div className="mt-4 flex flex-wrap gap-1.5 text-xs">
+                          <span className="rounded bg-[#f2efe9] px-2.5 py-1 text-[#141413]">
+                            {item.deliveryType === "original_email"
+                              ? t.originalEmail
+                              : t.passwordOnly}
+                          </span>
+                          <span className="rounded bg-[#e8f5e9] px-2.5 py-1 font-medium text-[#1b5e20]">
+                            {t.warrantyFirstLogin}
+                          </span>
+                          <span className="rounded bg-[#f2efe9] px-2.5 py-1 text-[#5e5c57]">
+                            {t.expiry}: {item.expiryDate}
+                          </span>
                         </div>
                       </div>
 
-                      {/* Clean Tags */}
-                      <div className="mt-4 flex flex-wrap gap-2 text-xs">
-                        <span className="rounded-full bg-[#f5f5f7] px-3 py-1 font-medium text-[#1d1d1f]">
-                          {item.deliveryType === "original_email"
-                            ? t.originalEmail
-                            : t.passwordOnly}
-                        </span>
-                        <span className="rounded-full bg-[#e8f5e9] px-3 py-1 font-medium text-[#1b5e20]">
-                          {warrantyLabel()}
-                        </span>
-                        <span className="rounded-full bg-[#f5f5f7] px-3 py-1 text-[#6e6e73]">
-                          {t.expiry}: {item.expiryDate}
-                        </span>
+                      <div className="mt-6 border-t border-black/[0.06] pt-4">
+                        <div className="mb-4 flex items-center justify-between text-xs text-[#5e5c57]">
+                          <button
+                            type="button"
+                            onClick={() => setViewingSeller(item)}
+                            className="flex items-center gap-1 font-semibold text-[#141413] hover:text-[#d97757] transition"
+                          >
+                            <span>{item.sellerName}</span>
+                            {item.verifiedSeller && (
+                              <BadgeCheck className="h-3.5 w-3.5 text-[#d97757]" />
+                            )}
+                          </button>
+                          <span>
+                            ★ {item.sellerRating} · {item.sellerDeals} {t.deals}
+                          </span>
+                        </div>
+
+                        {isOwner ? (
+                          <button
+                            onClick={() => handleRemoveListing(item.id)}
+                            className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-black/15 bg-white py-2.5 text-xs font-medium text-[#b91c1c] hover:bg-[#fef2f2] transition"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {lang === "zh" ? "下架我的商品" : "Remove My Listing"}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              if (!user) {
+                                setShowAuthModal(true);
+                                showToast(
+                                  lang === "zh"
+                                    ? "请先登录账号，确保发货账密仅你本人可见"
+                                    : "Sign in first so delivered credentials stay private"
+                                );
+                                return;
+                              }
+                              setBuyingListing(item);
+                              setAgreedRules(false);
+                            }}
+                            className="w-full rounded-lg btn-terracotta py-2.5 text-sm font-medium"
+                          >
+                            {t.buyNow}
+                          </button>
+                        )}
                       </div>
                     </div>
-
-                    <div className="mt-6 border-t border-black/[0.06] pt-4">
-                      <div className="mb-4 flex items-center justify-between text-sm text-[#6e6e73]">
-                        <button
-                          type="button"
-                          onClick={() => setViewingSeller(item)}
-                          className="flex items-center gap-1.5 rounded-full px-2 py-0.5 -ml-2 hover:bg-white/70 transition text-left"
-                          title={lang === "zh" ? "点击查看卖家档案与全部在售账号" : "View seller profile"}
-                        >
-                          <span className="font-semibold text-[#1d1d1f] underline decoration-black/20 underline-offset-4 hover:decoration-[#0071e3] hover:text-[#0071e3]">
-                            {item.sellerName}
-                          </span>
-                          {item.verifiedSeller && (
-                            <BadgeCheck className="h-4 w-4 text-[#0071e3]" />
-                          )}
-                        </button>
-                        <span>
-                          ★ {item.sellerRating} · {item.sellerDeals} {t.deals}
-                        </span>
-                      </div>
-
-                      <button
-                        onClick={() => {
-                          setBuyingListing(item);
-                          setAgreedRules(false);
-                        }}
-                        className="w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
-                      >
-                        {t.buyNow}
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -941,235 +942,252 @@ export default function MarketplaceApp() {
 
         {/* TAB 2: SELL ACCOUNT */}
         {activeTab === "sell" && (
-          <div className="mx-auto max-w-xl rounded-[32px] liquid-glass p-8">
-            <h2 className="text-xl font-semibold tracking-tight text-[#1d1d1f]">
+          <div className="mx-auto max-w-xl rounded-2xl editorial-card p-7">
+            <h2 className="font-editorial text-2xl font-semibold text-[#141413]">
               {t.sellTitle}
             </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-[#6e6e73]">{t.sellDesc}</p>
+            <p className="mt-1.5 text-sm text-[#5e5c57]">{t.sellDesc}</p>
 
             {!user ? (
-              <div className="mt-6 rounded-2xl liquid-tile p-8 text-center">
-                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0071e3] shadow-sm">
-                  <User className="h-6 w-6" />
-                </div>
-                <h3 className="text-base font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "请先登录 / 注册账号" : "Sign In to List an Account"}
+              <div className="mt-6 rounded-xl bg-[#f2efe9]/70 p-8 text-center">
+                <User className="mx-auto h-8 w-8 text-[#d97757]" />
+                <h3 className="mt-3 text-base font-semibold text-[#141413]">
+                  {lang === "zh" ? "请先登录 / 注册账号" : "Sign In to List"}
                 </h3>
-                <p className="mt-1.5 text-sm text-[#6e6e73]">
+                <p className="mt-1 text-sm text-[#5e5c57]">
                   {lang === "zh"
-                    ? "使用邮箱 10 秒完成注册登录，即可免费上架 Claude Pro 账号（首月 0% 手续费，100% 归卖家）。"
-                    : "Sign in with email in 10 seconds to list your Claude Pro account with 0% launch fee."}
+                    ? "登录后即可绑定自己的 BSC 收款地址并管理发货订单。"
+                    : "Sign in to bind your BSC payout address and manage deliveries."}
                 </p>
                 <button
-                  type="button"
                   onClick={() => {
                     setAuthMode("login");
                     setShowAuthModal(true);
                   }}
-                  className="mt-5 inline-flex items-center gap-2 rounded-full liquid-btn-primary px-6 py-2.5 text-sm font-medium text-white"
+                  className="mt-5 rounded-lg btn-ink px-6 py-2.5 text-sm font-medium"
                 >
-                  <User className="h-4 w-4" />
                   {lang === "zh" ? "立即登录 / 注册" : "Sign In / Sign Up"}
                 </button>
               </div>
             ) : (
-            <form onSubmit={handlePublishListing} className="mt-6 space-y-4 text-sm">
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                  {lang === "zh"
-                    ? "BSC 收款钱包地址（0x 开头，成交 100% 自动打入此地址）"
-                    : "BSC USDT Payout Address (0x...)"}
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="0x..."
-                  value={sellPayoutAddress || walletAddress || ""}
-                  onChange={(e) => setSellPayoutAddress(e.target.value)}
-                  className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm font-mono text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3.5">
+              <form onSubmit={handlePublishListing} className="mt-6 space-y-4 text-sm">
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "卖家昵称" : "Seller Nickname"}
+                  <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                    {lang === "zh"
+                      ? "BSC 收款钱包地址（0x 开头 42 位，成交 100% 打入此地址）"
+                      : "BSC USDT Payout Address (0x...)"}
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder={lang === "zh" ? "如：Alex_US" : "e.g. Alex_US"}
-                    value={sellNickname}
-                    onChange={(e) => setSellNickname(e.target.value)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
+                    placeholder="0x..."
+                    value={sellPayoutAddress || walletAddress || ""}
+                    onChange={(e) => setSellPayoutAddress(e.target.value)}
+                    className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 font-mono text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
                   />
                 </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "Telegram（方便发货联系）" : "Telegram Handle"}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="@username"
-                    value={sellTelegram}
-                    onChange={(e) => setSellTelegram(e.target.value)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3.5">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "Claude 套餐类型" : "Claude Tier"}
-                  </label>
-                  <select
-                    value={sellTier}
-                    onChange={(e) => setSellTier(e.target.value as ClaudeTier)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                  >
-                    <option value="Claude Pro">Claude Pro</option>
-                    <option value="Claude Max 5x" disabled>
-                      {lang === "zh" ? "Claude Max 5x（待上市）" : "Claude Max 5x (Coming Soon)"}
-                    </option>
-                    <option value="Claude Max 20x" disabled>
-                      {lang === "zh" ? "Claude Max 20x（待上市）" : "Claude Max 20x (Coming Soon)"}
-                    </option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    Region
-                  </label>
-                  <select
-                    value={sellRegion}
-                    onChange={(e) => setSellRegion(e.target.value)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                  >
-                    <option value="US 🇺🇸">US 🇺🇸</option>
-                    <option value="UK 🇬🇧">UK 🇬🇧</option>
-                    <option value="CA 🇨🇦">CA 🇨🇦</option>
-                    <option value="EU 🇪🇺">EU 🇪🇺</option>
-                    <option value="SG 🇸🇬">SG 🇸🇬</option>
-                  </select>
-                </div>
-              </div>
 
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                  {lang === "zh" ? "套餐描述" : "Plan Name"}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={sellPlan}
-                  onChange={(e) => setSellPlan(e.target.value)}
-                  className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3.5">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "售价 (USDT)" : "Price (USDT)"}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="1"
-                    required
-                    value={sellPrice}
-                    onChange={(e) => setSellPrice(e.target.value)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "订阅到期日" : "Subscription Expiry"}
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={sellExpiry}
-                    onChange={(e) => setSellExpiry(e.target.value)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3.5">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "交付方式" : "Delivery Type"}
-                  </label>
-                  <select
-                    value={sellDelivery}
-                    onChange={(e) =>
-                      setSellDelivery(e.target.value as "original_email" | "password_only")
-                    }
-                    className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:bg-white focus:outline-none transition"
-                  >
-                    <option value="original_email">{t.originalEmail}</option>
-                    <option value="password_only">{t.passwordOnly}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                    {lang === "zh" ? "交付标准（全站统一）" : "Delivery Standard"}
-                  </label>
-                  <div className="w-full rounded-xl border border-black/[0.06] bg-[#e8f5e9]/70 px-3.5 py-2.5 text-sm font-medium text-[#1b5e20]">
-                    {t.warrantyFirstLogin}
+                <div className="grid grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "卖家昵称" : "Seller Nickname"}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Alex_US"
+                      value={sellNickname}
+                      onChange={(e) => setSellNickname(e.target.value)}
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "Telegram（方便发货联系）" : "Telegram Handle"}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="@username"
+                      value={sellTelegram}
+                      onChange={(e) => setSellTelegram(e.target.value)}
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    />
                   </div>
                 </div>
-              </div>
 
-              <button
-                type="submit"
-                className="mt-2 w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
-              >
-                {t.publishBtn}
-              </button>
-            </form>
+                <div className="grid grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "Claude 套餐" : "Claude Tier"}
+                    </label>
+                    <select
+                      value={sellTier}
+                      onChange={(e) => setSellTier(e.target.value as ClaudeTier)}
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    >
+                      <option value="Claude Pro">Claude Pro</option>
+                      <option value="Claude Max 5x" disabled>
+                        Claude Max 5x ({lang === "zh" ? "待上市" : "Soon"})
+                      </option>
+                      <option value="Claude Max 20x" disabled>
+                        Claude Max 20x ({lang === "zh" ? "待上市" : "Soon"})
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      Region
+                    </label>
+                    <select
+                      value={sellRegion}
+                      onChange={(e) => setSellRegion(e.target.value)}
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    >
+                      <option value="US 🇺🇸">US 🇺🇸</option>
+                      <option value="UK 🇬🇧">UK 🇬🇧</option>
+                      <option value="CA 🇨🇦">CA 🇨🇦</option>
+                      <option value="EU 🇪🇺">EU 🇪🇺</option>
+                      <option value="SG 🇸🇬">SG 🇸🇬</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                    {lang === "zh" ? "商品标题" : "Listing Title"}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={sellPlan}
+                    onChange={(e) => setSellPlan(e.target.value)}
+                    className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "售价 (USDT)" : "Price (USDT)"}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      required
+                      value={sellPrice}
+                      onChange={(e) => setSellPrice(e.target.value)}
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "订阅到期日" : "Expiry Date"}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={sellExpiry}
+                      onChange={(e) => setSellExpiry(e.target.value)}
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "交付方式" : "Delivery"}
+                    </label>
+                    <select
+                      value={sellDelivery}
+                      onChange={(e) =>
+                        setSellDelivery(e.target.value as "original_email" | "password_only")
+                      }
+                      className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
+                    >
+                      <option value="original_email">{t.originalEmail}</option>
+                      <option value="password_only">{t.passwordOnly}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[#5e5c57]">
+                      {lang === "zh" ? "交付标准" : "Standard"}
+                    </label>
+                    <div className="rounded-lg border border-black/[0.08] bg-[#e8f5e9]/60 px-3.5 py-2.5 text-xs font-medium text-[#1b5e20]">
+                      {t.warrantyFirstLogin}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full rounded-lg btn-terracotta py-3 text-sm font-medium"
+                >
+                  {t.publishBtn}
+                </button>
+              </form>
             )}
           </div>
         )}
 
-        {/* TAB 3: ESCROW ORDERS & ARBITRATION */}
+        {/* TAB 3: PRIVATE ESCROW ORDERS */}
         {activeTab === "orders" && (
           <div className="mx-auto max-w-4xl">
-            <div className="mb-6 text-center">
-              <h2 className="text-xl font-semibold tracking-tight text-[#1d1d1f]">
-                {t.ordersTitle}
-              </h2>
-              <p className="mt-1 text-xs text-[#6e6e73]">{t.ordersDesc}</p>
-            </div>
-
-            {orders.length === 0 ? (
-              <div className="rounded-[24px] border border-black/[0.06] bg-white p-12 text-center text-sm text-[#6e6e73]">
+            {!user ? (
+              <div className="rounded-2xl editorial-card p-10 text-center">
+                <Lock className="mx-auto h-8 w-8 text-[#d97757]" />
+                <h3 className="mt-3 font-editorial text-xl font-semibold text-[#141413]">
+                  {lang === "zh" ? "登录后查看你的私密订单" : "Sign In to View Your Private Orders"}
+                </h3>
+                <p className="mt-1.5 text-sm text-[#5e5c57]">
+                  {lang === "zh"
+                    ? "为保护账号密码安全，订单仅对买卖双方本人可见。"
+                    : "For credential security, orders are strictly private to the buyer and seller."}
+                </p>
+                <button
+                  onClick={() => {
+                    setAuthMode("login");
+                    setShowAuthModal(true);
+                  }}
+                  className="mt-5 rounded-lg btn-ink px-6 py-2.5 text-sm font-medium"
+                >
+                  {lang === "zh" ? "立即登录" : "Sign In"}
+                </button>
+              </div>
+            ) : orders.length === 0 ? (
+              <div className="rounded-2xl editorial-card p-10 text-center text-sm text-[#5e5c57]">
                 {t.noOrders}
               </div>
             ) : (
               <div className="space-y-4">
                 {orders.map((order) => {
-                  const sellerPayout = order.amountUsdt.toFixed(2);
-                  const platformFee = "0.00";
+                  const isBuyer = order.buyerUserId === user.id;
+                  const isSeller = order.sellerUserId === user.id;
 
                   return (
-                    <div
-                      key={order.id}
-                      className="rounded-[24px] border border-black/[0.05] bg-white p-6 shadow-[0_4px_20px_rgba(0,0,0,0.03)]"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-3.5">
+                    <div key={order.id} className="rounded-2xl editorial-card p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07] pb-3.5">
                         <div className="flex items-center gap-2.5">
-                          <span className="font-mono text-xs text-[#86868b]">
-                            #{order.id}
+                          <span className="font-mono text-xs text-[#8a8780]">#{order.id}</span>
+                          <span className="font-semibold text-[#141413]">
+                            {order.listing.planName}
                           </span>
-                          <span className="font-semibold text-[#1d1d1f]">
-                            {order.listing.planName} ({order.listing.region})
+                          <span className="rounded bg-[#f2efe9] px-2 py-0.5 text-[11px] font-medium text-[#5e5c57]">
+                            {isBuyer
+                              ? lang === "zh"
+                                ? "我是买家"
+                                : "Buyer"
+                              : isSeller
+                                ? lang === "zh"
+                                  ? "我是卖家"
+                                  : "Seller"
+                                : "Admin"}
                           </span>
                         </div>
                         <div className="flex items-center gap-2.5">
-                          <span className="font-semibold text-[#1d1d1f]">
+                          <span className="font-semibold text-[#141413]">
                             {order.amountUsdt} USDT
                           </span>
                           <span
@@ -1179,8 +1197,8 @@ export default function MarketplaceApp() {
                                 : order.status === "Disputed"
                                   ? "bg-[#fff3e0] text-[#e65100]"
                                   : order.status === "Refunded"
-                                    ? "bg-[#ffebee] text-[#c62828]"
-                                    : "bg-[#e3f2fd] text-[#0d47a1]"
+                                    ? "bg-[#fef2f2] text-[#b91c1c]"
+                                    : "bg-[#f2efe9] text-[#141413]"
                             }`}
                           >
                             {order.status}
@@ -1188,211 +1206,178 @@ export default function MarketplaceApp() {
                         </div>
                       </div>
 
-                      <div className="mt-3 grid grid-cols-1 gap-2 text-xs text-[#6e6e73] sm:grid-cols-3">
-                        <div>
-                          TxHash: <span className="font-mono text-[#1d1d1f]">{order.txHash}</span>
-                        </div>
-                        <div>
-                          Buyer:{" "}
-                          <span className="font-mono text-[#1d1d1f]">{order.buyerAddress}</span>
-                        </div>
-                        <div>
-                          Seller:{" "}
-                          <span className="font-mono text-[#1d1d1f]">
-                            {order.listing.sellerAddress}
-                          </span>
-                        </div>
+                      <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[#5e5c57]">
+                        <a
+                          href={`https://bscscan.com/tx/${order.txHash}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-[#d97757] hover:underline"
+                        >
+                          Tx: {shortAddr(order.txHash)}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                        <span>
+                          {order.payMethod === "contract"
+                            ? lang === "zh"
+                              ? "链上合约担保"
+                              : "Smart Contract"
+                            : lang === "zh"
+                              ? "平台直转担保"
+                              : "Direct BSC Escrow"}
+                        </span>
                       </div>
 
-                      {/* Funded */}
+                      {/* Funded: ONLY seller sees real credentials delivery input */}
                       {order.status === "Funded" && (
-                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f5f5f7] p-4">
-                          <span className="text-xs text-[#6e6e73]">
-                            {lang === "zh"
-                              ? "USDT 已锁入智能合约，等待卖家交付账号密码..."
-                              : "USDT locked in smart contract. Waiting for seller delivery..."}
-                          </span>
-                          <button
-                            onClick={async () => {
-                              try {
-                                if (order.onChainOrderId) {
-                                  showToast(lang === "zh" ? "请在钱包确认链上发货..." : "Confirm delivery on-chain...");
-                                  await onChainMarkDelivered(order.onChainOrderId);
-                                }
-                                updateOrder(order.id, (o) => ({
-                                  ...o,
-                                  status: "Delivered",
-                                  deliveredAt: new Date().toLocaleTimeString(),
-                                  credentials: "demo_claude_us@proton.me / Pass#2026!AI",
-                                }));
-                                showToast(lang === "zh" ? "✅ 链上已标记发货，60 分钟验号倒计时开始" : "✅ Marked delivered on-chain");
-                              } catch (err: unknown) {
-                                showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
-                              }
-                            }}
-                            className="rounded-full bg-[#1d1d1f] px-4 py-1.5 text-xs font-medium text-white hover:bg-black transition"
-                          >
-                            {lang === "zh" ? "卖家链上发货 (markDelivered)" : "Mark Delivered On-Chain"}
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Delivered */}
-                      {order.status === "Delivered" && (
-                        <div className="mt-4 space-y-3.5 rounded-2xl bg-[#f5f5f7] p-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div className="flex items-center gap-2 font-medium text-[#1d1d1f]">
-                              <KeyRound className="h-4 w-4 text-[#0071e3]" />
-                              <span>
+                        <div className="mt-4 rounded-xl bg-[#f2efe9]/70 p-4">
+                          {isSeller || isAdmin ? (
+                            <div className="space-y-3">
+                              <div className="text-xs font-semibold text-[#141413]">
                                 {lang === "zh"
-                                  ? "已发货（60 分钟验号中）："
-                                  : "Delivered (60m Verify):"}
-                              </span>
-                              <code className="rounded-lg bg-white px-2.5 py-1 font-mono text-[#1d1d1f] border border-black/[0.06]">
-                                {order.credentials}
-                              </code>
-                            </div>
-                            <button
-                              onClick={() => setShowAntiBanGuide(true)}
-                              className="text-[#0071e3] hover:underline font-medium"
-                            >
-                              {lang === "zh" ? "登录前必看：防封指南" : "Anti-Ban Guide"}
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                            <button
-                              onClick={async () => {
-                                try {
-                                  if (order.onChainOrderId) {
-                                    showToast(lang === "zh" ? "请在钱包确认放款..." : "Confirm payout on-chain...");
-                                    await onChainConfirmDelivery(order.onChainOrderId);
-                                  }
-                                  updateOrder(order.id, (o) => ({ ...o, status: "Completed" }));
-                                  showToast(
-                                    lang === "zh"
-                                      ? `✅ 链上确认收货成功！${sellerPayout} USDT 已秒到卖家钱包。`
-                                      : `✅ Confirmed on-chain! ${sellerPayout} USDT sent to seller.`
-                                  );
-                                } catch (err: unknown) {
-                                  showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
-                                }
-                              }}
-                              className="rounded-full bg-[#0071e3] px-4 py-2 text-xs font-medium text-white hover:bg-[#0077ed] transition"
-                            >
-                              {lang === "zh"
-                                ? `确认收货 (${sellerPayout}U / ${platformFee}U)`
-                                : `Confirm (${sellerPayout}U / ${platformFee}U)`}
-                            </button>
-
-                            <div className="flex flex-1 items-center gap-2 min-w-[240px]">
-                              <input
-                                type="text"
+                                  ? "买家付款已链上核验通过！请填写真实的 Claude 账号、密码（及原邮信息）交付："
+                                  : "Payment verified on-chain! Enter real Claude credentials to deliver:"}
+                              </div>
+                              <textarea
+                                rows={2}
                                 placeholder={
                                   lang === "zh"
-                                    ? "粘贴首登录屏链接 (如 https://loom.com/...)"
-                                    : "Paste first-login video URL..."
+                                    ? "例如：Claude 邮箱 / 密码 / 原邮登录信息..."
+                                    : "e.g. Claude email / password / original email access..."
                                 }
-                                value={disputeUrlInput[order.id] || ""}
+                                value={deliverCredsInput[order.id] || ""}
                                 onChange={(e) =>
-                                  setDisputeUrlInput({
-                                    ...disputeUrlInput,
+                                  setDeliverCredsInput({
+                                    ...deliverCredsInput,
                                     [order.id]: e.target.value,
                                   })
                                 }
-                                className="flex-1 rounded-full border border-black/[0.1] bg-white px-3.5 py-1.5 text-xs text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                                className="w-full rounded-lg border border-black/15 bg-white p-3 text-xs font-mono text-[#141413] focus:border-[#d97757] focus:outline-none"
                               />
                               <button
-                                onClick={async () => {
-                                  const url =
-                                    disputeUrlInput[order.id]?.trim() ||
-                                    "https://loom.com/share/first-login-proof";
-                                  try {
-                                    if (order.onChainOrderId) {
-                                      showToast(lang === "zh" ? "请在钱包确认发起链上争议..." : "Confirm dispute on-chain...");
-                                      await onChainRaiseDispute(order.onChainOrderId, url);
-                                    }
-                                    updateOrder(order.id, (o) => ({
-                                      ...o,
-                                      status: "Disputed",
-                                      disputeEvidenceUrl: url,
-                                    }));
-                                    showToast(
-                                      lang === "zh"
-                                        ? "已提交录屏发起链上争议，资金已冻结等待仲裁。"
-                                        : "Dispute raised on-chain with video proof."
-                                    );
-                                  } catch (err: unknown) {
-                                    showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
-                                  }
-                                }}
-                                className="flex items-center gap-1 rounded-full border border-[#ff9500]/40 bg-[#fff3e0] px-3.5 py-1.5 text-xs font-medium text-[#e65100] hover:bg-[#ffe0b2] transition"
+                                onClick={() =>
+                                  callOrderAction(order, "deliver", {
+                                    credentials: deliverCredsInput[order.id] || "",
+                                  })
+                                }
+                                className="rounded-lg btn-ink px-4 py-2 text-xs font-medium"
                               >
-                                <AlertTriangle className="h-3.5 w-3.5" />
-                                {lang === "zh" ? "发起争议" : "Dispute"}
+                                {lang === "zh" ? "确认交付账密" : "Deliver Credentials"}
                               </button>
                             </div>
-                          </div>
+                          ) : (
+                            <p className="text-xs text-[#5e5c57]">
+                              {lang === "zh"
+                                ? "USDT 已核验锁入担保，等待卖家填写真实账密发货（超时 24h 可链上自助退 U）。"
+                                : "USDT verified in escrow. Waiting for seller to deliver credentials."}
+                            </p>
+                          )}
                         </div>
                       )}
 
-                      {/* Disputed */}
+                      {/* Delivered: Buyer sees credentials + Confirm / Dispute */}
+                      {order.status === "Delivered" && (
+                        <div className="mt-4 space-y-3.5 rounded-xl bg-[#f2efe9]/70 p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-[#141413] flex items-center gap-1.5">
+                              <KeyRound className="h-4 w-4 text-[#d97757]" />
+                              {lang === "zh" ? "卖家已发货（60 分钟验号期）" : "Delivered (60m Verify)"}
+                            </span>
+                            <button
+                              onClick={() => setShowAntiBanGuide(true)}
+                              className="text-[#d97757] hover:underline font-medium"
+                            >
+                              {lang === "zh" ? "登录前必看：防封指南" : "Read Anti-Ban Guide"}
+                            </button>
+                          </div>
+
+                          <div className="rounded-lg border border-black/10 bg-white p-3 font-mono text-xs whitespace-pre-wrap text-[#141413]">
+                            {order.credentials}
+                          </div>
+
+                          {(isBuyer || isAdmin) && (
+                            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                              <button
+                                onClick={() => callOrderAction(order, "confirm")}
+                                className="rounded-lg btn-terracotta px-4 py-2 text-xs font-medium"
+                              >
+                                {lang === "zh"
+                                  ? `确认收货（${order.amountUsdt} USDT 秒到卖家）`
+                                  : `Confirm Delivery (${order.amountUsdt} USDT)`}
+                              </button>
+
+                              {isBuyer && (
+                                <div className="flex flex-1 items-center gap-2 min-w-[240px]">
+                                  <input
+                                    type="url"
+                                    placeholder={
+                                      lang === "zh"
+                                        ? "异常请粘贴一镜到底录屏链接 (https://...)"
+                                        : "Paste uncut video proof URL (https://...)"
+                                    }
+                                    value={disputeUrlInput[order.id] || ""}
+                                    onChange={(e) =>
+                                      setDisputeUrlInput({
+                                        ...disputeUrlInput,
+                                        [order.id]: e.target.value,
+                                      })
+                                    }
+                                    className="flex-1 rounded-lg border border-black/15 bg-white px-3 py-2 text-xs focus:border-[#d97757] focus:outline-none"
+                                  />
+                                  <button
+                                    onClick={() =>
+                                      callOrderAction(order, "dispute", {
+                                        disputeEvidenceUrl: disputeUrlInput[order.id] || "",
+                                      })
+                                    }
+                                    className="flex items-center gap-1 rounded-lg border border-[#d97757]/40 bg-white px-3 py-2 text-xs font-medium text-[#b85637] hover:bg-[#fff8f5]"
+                                  >
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                    {lang === "zh" ? "发起争议" : "Dispute"}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Disputed: ONLY Admin sees Arbitrator buttons */}
                       {order.status === "Disputed" && (
-                        <div className="mt-4 space-y-3 rounded-2xl border border-[#ff9500]/30 bg-[#fff8ef] p-4">
-                          <div className="flex items-center gap-2 text-xs font-medium text-[#e65100]">
+                        <div className="mt-4 space-y-3 rounded-xl border border-[#d97757]/30 bg-[#fff8f5] p-4">
+                          <div className="flex items-center gap-2 text-xs font-medium text-[#b85637]">
                             <FileVideo className="h-4 w-4" />
-                            <span>
-                              {lang === "zh" ? "买家录屏凭证：" : "Video Evidence:"}
-                            </span>
-                            <span className="underline">{order.disputeEvidenceUrl}</span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-medium text-[#6e6e73]">
-                              {lang === "zh" ? "管理员 30 秒仲裁：" : "Arbitrator Action:"}
-                            </span>
-                            <button
-                              onClick={async () => {
-                                try {
-                                  if (order.onChainOrderId) {
-                                    showToast(lang === "zh" ? "请在管理员钱包确认退回买家..." : "Confirm refund on-chain...");
-                                    await onChainResolveDispute(order.onChainOrderId, true);
-                                  }
-                                  updateOrder(order.id, (o) => ({ ...o, status: "Refunded" }));
-                                  showToast(
-                                    lang === "zh"
-                                      ? `✅ 链上仲裁完成：已退回 ${order.amountUsdt} USDT 给买家。`
-                                      : `✅ Resolved: Refunded ${order.amountUsdt} USDT to buyer.`
-                                  );
-                                } catch (err: unknown) {
-                                  showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
-                                }
-                              }}
-                              className="rounded-full bg-[#ff3b30] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
+                            <span>{lang === "zh" ? "录屏凭证：" : "Video Proof:"}</span>
+                            <a
+                              href={order.disputeEvidenceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline break-all"
                             >
-                              {lang === "zh" ? "判买家赢 (退 100%)" : "Refund Buyer (100%)"}
-                            </button>
-                            <button
-                              onClick={async () => {
-                                try {
-                                  if (order.onChainOrderId) {
-                                    showToast(lang === "zh" ? "请在管理员钱包确认放款卖家..." : "Confirm release on-chain...");
-                                    await onChainResolveDispute(order.onChainOrderId, false);
-                                  }
-                                  updateOrder(order.id, (o) => ({ ...o, status: "Completed" }));
-                                  showToast(
-                                    lang === "zh"
-                                      ? `✅ 链上仲裁完成：已放款 ${sellerPayout} U 给卖家。`
-                                      : `✅ Resolved: Released ${sellerPayout} USDT to seller.`
-                                  );
-                                } catch (err: unknown) {
-                                  showToast((err as { shortMessage?: string })?.shortMessage || "Transaction failed");
-                                }
-                              }}
-                              className="rounded-full bg-[#34c759] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
-                            >
-                              {lang === "zh" ? "判卖家赢 (放款)" : "Release to Seller"}
-                            </button>
+                              {order.disputeEvidenceUrl}
+                            </a>
                           </div>
+                          {isAdmin ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                onClick={() => callOrderAction(order, "resolve_refund")}
+                                className="rounded-lg bg-[#b91c1c] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                              >
+                                {lang === "zh" ? "管理员仲裁：退 100% 给买家" : "Refund Buyer (100%)"}
+                              </button>
+                              <button
+                                onClick={() => callOrderAction(order, "resolve_release")}
+                                className="rounded-lg bg-[#15803d] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                              >
+                                {lang === "zh" ? "管理员仲裁：放款给卖家" : "Release to Seller"}
+                              </button>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-[#5e5c57]">
+                              {lang === "zh"
+                                ? "资金已冻结，等待平台管理员核验录屏后执行仲裁。"
+                                : "Funds frozen. Waiting for arbitrator review."}
+                            </p>
+                          )}
                         </div>
                       )}
 
@@ -1400,15 +1385,15 @@ export default function MarketplaceApp() {
                         <div className="mt-3 text-xs font-medium text-[#1b5e20]">
                           ✓{" "}
                           {lang === "zh"
-                            ? `链上结算完成：卖家实收 ${sellerPayout} USDT，平台自动分账 ${platformFee} USDT。`
-                            : `Settled: Seller received ${sellerPayout} USDT, Platform fee ${platformFee} USDT.`}
+                            ? `订单已完成结算：${order.amountUsdt} USDT（首月 0% 手续费）。`
+                            : `Settled: ${order.amountUsdt} USDT (0% launch fee).`}
                         </div>
                       )}
                       {order.status === "Refunded" && (
-                        <div className="mt-3 text-xs font-medium text-[#c62828]">
+                        <div className="mt-3 text-xs font-medium text-[#b91c1c]">
                           ↺{" "}
                           {lang === "zh"
-                            ? `争议退款完成：${order.amountUsdt} USDT 已原路退回买家钱包。`
+                            ? `争议退款完成：${order.amountUsdt} USDT 已退回买家。`
                             : `Refunded: ${order.amountUsdt} USDT returned to buyer.`}
                         </div>
                       )}
@@ -1420,173 +1405,113 @@ export default function MarketplaceApp() {
           </div>
         )}
 
-        {/* Bilingual Liquid Glass FAQ: Buyer & Seller Risk Protection */}
-        <section className="mt-16 rounded-[32px] liquid-glass p-6 sm:p-8">
-          <div className="mb-6 text-center">
-            <span className="inline-block rounded-full bg-white/70 border border-white px-3.5 py-1 text-xs font-semibold text-[#6e6e73]">
-              FAQ · {lang === "zh" ? "安全保障与风控说明" : "Buyer & Seller Protection"}
+        {/* Editorial FAQ */}
+        <section className="mt-16 border-t border-black/[0.08] pt-12">
+          <div className="mb-8 text-center">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#d97757]">
+              FAQ · {lang === "zh" ? "安全机制" : "Security"}
             </span>
-            <h2 className="mt-3 text-2xl font-semibold tracking-tight text-[#1d1d1f]">
+            <h2 className="mt-2 font-editorial text-2xl font-semibold text-[#141413]">
               {lang === "zh"
-                ? "买卖双方的核心风险，我们如何用机制兜底？"
+                ? "买卖双方的核心风险，我们如何兜底？"
                 : "How We Protect Both Buyers & Sellers"}
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {/* Buyer Protection */}
-            <div className="rounded-2xl liquid-tile p-6">
-              <div className="mb-4 flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#e3f2fd] text-[#0071e3]">
-                  <ShieldCheck className="h-5 w-5" />
-                </div>
-                <h3 className="text-lg font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "买家保障（防假号 / 防跑路）" : "For Buyers"}
-                </h3>
-              </div>
-              <div className="space-y-3.5 text-sm leading-relaxed">
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "1. 拿到假号、密码错或套餐不符怎么办？"
-                      : "1. Wrong password or mismatched plan?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "USDT 锁在链上智能合约里，60 分钟内凭“一镜到底首登录屏”发起争议，30 秒仲裁 100% 原路退回。"
-                      : "USDT stays locked on-chain. Submit an uncut first-login video within 60m for a 100% refund."}
-                  </p>
-                </div>
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "2. 怕卖家卖完后找回账号怎么办？"
-                      : "2. Worried about account recovery?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "优先选择标注“带独立原邮”的账号（到手立刻改邮箱与 Claude 密码），并点击卖家名字查看历史成交与 0 争议记录。"
-                      : "Choose 'Original Email' listings, change both passwords immediately, and check seller deal history."}
-                  </p>
-                </div>
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "3. 卖家收单后一直不发货怎么办？"
-                      : "3. What if the seller never delivers?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "合约内置 24 小时未发货超时机制，超时后买家可一键自助 100% 退回 USDT，资金永不卡死。"
-                      : "If undelivered after 24h, buyers can self-refund 100% directly from the smart contract."}
-                  </p>
-                </div>
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "4. 登录使用后被官方封号怎么办？"
-                      : "4. What about bans after login?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "请务必阅读顶部《防封指南》并使用干净住宅 IP。首登验证成功后，因买家个人网络节点导致的封号不在默认赔付范围内。"
-                      : "Follow our Anti-Ban Guide with a clean residential IP. Bans caused by buyer VPN/IP after first login are not covered."}
-                  </p>
-                </div>
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div className="rounded-2xl editorial-card p-6">
+              <h3 className="mb-4 font-editorial text-lg font-semibold text-[#141413]">
+                {lang === "zh" ? "买家保障" : "For Buyers"}
+              </h3>
+              <div className="space-y-3 text-sm text-[#5e5c57] leading-relaxed">
+                <p>
+                  <strong className="text-[#141413]">1. 假号 / 密码错：</strong>
+                  {lang === "zh"
+                    ? "60 分钟内凭一镜到底首登录屏发起争议，30 秒仲裁退 100% USDT。"
+                    : "Submit an uncut first-login video within 60m for a 100% refund."}
+                </p>
+                <p>
+                  <strong className="text-[#141413]">2. 账密隐私保护：</strong>
+                  {lang === "zh"
+                    ? "数据库开启行级隔离（RLS），交付账密仅买家与卖家本人可见。"
+                    : "Database RLS ensures credentials are private to buyer & seller."}
+                </p>
+                <p>
+                  <strong className="text-[#141413]">3. 卖家不发货：</strong>
+                  {lang === "zh"
+                    ? "合约内置 24 小时超时自退，资金永不卡死。"
+                    : "24h self-refund built into the smart contract."}
+                </p>
               </div>
             </div>
 
-            {/* Seller Protection */}
-            <div className="rounded-2xl liquid-tile p-6">
-              <div className="mb-4 flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#e8f5e9] text-[#1b5e20]">
-                  <Lock className="h-5 w-5" />
-                </div>
-                <h3 className="text-lg font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "卖家保障（防白嫖 / 极速回款）" : "For Sellers"}
-                </h3>
-              </div>
-              <div className="space-y-3.5 text-sm leading-relaxed">
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "1. 怕买家改了密码反咬“登不上”白嫖怎么办？"
-                      : "1. What if a buyer falsely claims login failed?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "硬性铁律：买家拿不出从查看密码到登录 claude.ai 的一镜到底录屏，直接判卖家赢，彻底堵死恶意退款。"
-                      : "No uncut first-login screen recording = automatic win for the seller. Zero fake refund abuse."}
-                  </p>
-                </div>
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "2. 买家拿到号拖着不确认收货怎么办？"
-                      : "2. What if the buyer forgets to confirm?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "验号点确认立刻秒到卖家钱包；若买家不点，最晚 60 分钟自动放款，95% USDT 直接打入卖家地址。"
-                      : "Instant payout when buyer confirms, or automatic 95% release after 60 minutes max."}
-                  </p>
-                </div>
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "3. 卖个人闲置号会不会泄露信用卡隐私？"
-                      : "3. Is my personal credit card safe?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "上架前请务必关闭自动续费并解绑个人主力卡，仅出售独立邮箱注册的干净账号。"
-                      : "Always disable auto-renewal and unlink personal cards before listing. Use standalone emails."}
-                  </p>
-                </div>
-                <div>
-                  <div className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "4. 平台会不会卷款跑路不给结算？"
-                      : "4. Can the platform run away with my funds?"}
-                  </div>
-                  <p className="mt-0.5 text-[#515154]">
-                    {lang === "zh"
-                      ? "不可能。非托管智能合约开源透明，无管理员提币后门，平台动不了正常订单的钱，成交由合约自动分账。"
-                      : "No. Our open-source non-custodial smart contract has zero admin backdoors and splits funds automatically."}
-                  </p>
-                </div>
+            <div className="rounded-2xl editorial-card p-6">
+              <h3 className="mb-4 font-editorial text-lg font-semibold text-[#141413]">
+                {lang === "zh" ? "卖家保障" : "For Sellers"}
+              </h3>
+              <div className="space-y-3 text-sm text-[#5e5c57] leading-relaxed">
+                <p>
+                  <strong className="text-[#141413]">1. 防假付款：</strong>
+                  {lang === "zh"
+                    ? "每一笔订单均由后端直连 BSC 主网节点核验真实到账哈希。"
+                    : "Backend verifies every BSC Mainnet payment receipt on-chain."}
+                </p>
+                <p>
+                  <strong className="text-[#141413]">2. 防恶意白嫖：</strong>
+                  {lang === "zh"
+                    ? "无一镜到底首登录屏直接判卖家赢；登录即交付，后续封号与卖家无关。"
+                    : "No uncut first-login video = seller wins. Login completes delivery."}
+                </p>
+                <p>
+                  <strong className="text-[#141413]">3. 极速回款：</strong>
+                  {lang === "zh"
+                    ? "买家点确认秒到账，最晚 60 分钟自动放款，首月 0% 手续费。"
+                    : "Instant payout on confirm, or 60m max auto-release (0% fee)."}
+                </p>
               </div>
             </div>
           </div>
         </section>
       </main>
 
-      {/* Email Sign In / Sign Up Modal */}
+      {/* Footer */}
+      <footer className="mt-16 border-t border-black/[0.07] py-8 text-center text-xs text-[#8a8780]">
+        ClaudeHub · Non-Custodial BSC USDT Escrow ·{" "}
+        <a
+          href={ESCROW_BSCSCAN_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline hover:text-[#141413]"
+        >
+          {shortAddr(ESCROW_CONTRACT_ADDRESS)}
+        </a>
+      </footer>
+
+      {/* Auth Modal */}
       {showAuthModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
-          <div className="w-full max-w-md rounded-[32px] liquid-glass-strong p-7">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl bg-white p-7 shadow-2xl border border-black/10">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+              <h3 className="font-editorial text-xl font-semibold text-[#141413]">
                 {authMode === "login"
                   ? lang === "zh"
                     ? "邮箱登录"
                     : "Sign In"
                   : lang === "zh"
-                    ? "注册新账号"
+                    ? "免费注册账号"
                     : "Create Account"}
               </h3>
               <button
                 onClick={() => setShowAuthModal(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+                className="rounded-lg p-1.5 text-[#8a8780] hover:bg-black/5 hover:text-[#141413]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-
             <form onSubmit={handleAuthSubmit} className="mt-5 space-y-4">
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                  {lang === "zh" ? "电子邮箱" : "Email Address"}
+                <label className="mb-1 block text-xs font-medium text-[#5e5c57]">
+                  {lang === "zh" ? "电子邮箱" : "Email"}
                 </label>
                 <input
                   type="email"
@@ -1594,12 +1519,12 @@ export default function MarketplaceApp() {
                   placeholder="you@example.com"
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
-                  className="w-full rounded-xl border border-black/[0.1] bg-white px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                  className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#6e6e73]">
-                  {lang === "zh" ? "密码（至少 6 位）" : "Password (min 6 chars)"}
+                <label className="mb-1 block text-xs font-medium text-[#5e5c57]">
+                  {lang === "zh" ? "密码（至少 6 位）" : "Password (6+ chars)"}
                 </label>
                 <input
                   type="password"
@@ -1608,18 +1533,16 @@ export default function MarketplaceApp() {
                   placeholder="••••••••"
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full rounded-xl border border-black/[0.1] bg-white px-3.5 py-2.5 text-sm text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                  className="w-full rounded-lg border border-black/15 bg-[#faf9f5] px-3.5 py-2.5 text-sm focus:border-[#d97757] focus:bg-white focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
                 disabled={authLoading}
-                className="w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white disabled:opacity-50"
+                className="w-full rounded-lg btn-terracotta py-2.5 text-sm font-medium disabled:opacity-50"
               >
                 {authLoading
-                  ? lang === "zh"
-                    ? "处理中..."
-                    : "Please wait..."
+                  ? "..."
                   : authMode === "login"
                     ? lang === "zh"
                       ? "立即登录"
@@ -1629,149 +1552,88 @@ export default function MarketplaceApp() {
                       : "Create Account"}
               </button>
             </form>
-
-            <div className="mt-4 text-center text-xs text-[#6e6e73]">
-              {authMode === "login" ? (
-                <button
-                  type="button"
-                  onClick={() => setAuthMode("register")}
-                  className="text-[#0071e3] hover:underline font-medium"
-                >
-                  {lang === "zh" ? "还没有账号？点此免费注册" : "No account yet? Sign up free"}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setAuthMode("login")}
-                  className="text-[#0071e3] hover:underline font-medium"
-                >
-                  {lang === "zh" ? "已有账号？返回登录" : "Already have an account? Sign in"}
-                </button>
-              )}
+            <div className="mt-4 text-center text-xs text-[#5e5c57]">
+              <button
+                type="button"
+                onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
+                className="text-[#d97757] font-medium hover:underline"
+              >
+                {authMode === "login"
+                  ? lang === "zh"
+                    ? "没有账号？点此免费注册"
+                    : "Need an account? Sign up"
+                  : lang === "zh"
+                    ? "已有账号？返回登录"
+                    : "Already have an account? Sign in"}
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* 3-in-1 Connect Wallet Modal (Extension + Mobile QR + Manual BSC Address) */}
+      {/* Wallet Modal */}
       {showWalletModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
-          <div className="w-full max-w-md rounded-[32px] liquid-glass-strong p-7 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl bg-white p-7 shadow-2xl border border-black/10">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+              <h3 className="font-editorial text-xl font-semibold text-[#141413]">
                 {lang === "zh" ? "连接 BSC 钱包" : "Connect BSC Wallet"}
               </h3>
               <button
                 onClick={() => setShowWalletModal(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+                className="rounded-lg p-1.5 text-[#8a8780] hover:bg-black/5 hover:text-[#141413]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {walletAddress && (
-              <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#e8f5e9]/80 border border-[#34c759]/30 px-4 py-3 text-xs">
-                <div>
-                  <div className="text-[#6e6e73]">
-                    {lang === "zh" ? "当前已连接钱包" : "Currently Connected"}
-                  </div>
-                  <div className="font-mono font-semibold text-[#1b5e20]">
-                    {shortAddr(walletAddress)}
-                  </div>
-                </div>
+              <div className="mt-4 flex items-center justify-between rounded-xl bg-[#f2efe9] px-4 py-3 text-xs">
+                <span className="font-mono font-semibold text-[#141413]">
+                  {shortAddr(walletAddress)}
+                </span>
                 <button
-                  type="button"
                   onClick={async () => {
                     await disconnectWalletProvider();
                     setWalletAddress(null);
                     setShowWalletModal(false);
-                    showToast(lang === "zh" ? "已断开钱包连接，可重新选择账号" : "Wallet disconnected");
+                    showToast(lang === "zh" ? "已断开钱包" : "Disconnected");
                   }}
-                  className="rounded-full bg-[#ff3b30] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 transition"
+                  className="rounded bg-[#b91c1c] px-3 py-1 text-white font-medium"
                 >
-                  {lang === "zh" ? "断开 / 切换" : "Disconnect"}
+                  {lang === "zh" ? "断开" : "Disconnect"}
                 </button>
               </div>
             )}
 
-            {/* Option 1: Official WalletConnect Direct QR Scan */}
-            <div className="mt-5 rounded-2xl liquid-tile p-5 text-center">
-              <div className="text-sm font-semibold text-[#1d1d1f]">
+            <div className="mt-5 space-y-3">
+              <button
+                type="button"
+                onClick={connectInjectedWallet}
+                className="w-full rounded-lg btn-ink py-3 text-sm font-medium"
+              >
                 {lang === "zh"
-                  ? "方式 1：手机钱包直接扫码连接（WalletConnect）"
-                  : "Option 1: Scan Directly with Mobile Wallet (WalletConnect)"}
-              </div>
-              <p className="mt-1 text-xs text-[#6e6e73]">
-                {lang === "zh"
-                  ? "支持手机 币安 / OKX / MetaMask / Trust 钱包直接扫一扫连接 BSC 主网付款"
-                  : "Scan directly with Binance, OKX, MetaMask, or Trust Wallet on BSC"}
-              </p>
+                  ? "连接浏览器钱包插件 (MetaMask / OKX)"
+                  : "Browser Extension (MetaMask / OKX)"}
+              </button>
               <button
                 type="button"
                 onClick={async () => {
                   try {
                     setShowWalletModal(false);
-                    showToast(
-                      lang === "zh"
-                        ? "正在打开 WalletConnect 二维码..."
-                        : "Opening WalletConnect QR code..."
-                    );
                     const addr = await connectWalletConnect();
                     setWalletAddress(addr);
-                    showToast(
-                      lang === "zh"
-                        ? `✅ 手机钱包已直连: ${shortAddr(addr)}`
-                        : `✅ Mobile wallet connected: ${shortAddr(addr)}`
-                    );
+                    showToast(`✅ ${shortAddr(addr)}`);
                   } catch {
-                    showToast(
-                      lang === "zh" ? "扫码连接已取消" : "WalletConnect cancelled"
-                    );
+                    showToast(lang === "zh" ? "扫码已取消" : "Cancelled");
                   }
                 }}
-                className="mt-4 w-full rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
+                className="w-full rounded-lg border border-black/15 bg-white py-3 text-sm font-medium text-[#141413] hover:bg-[#f2efe9] transition"
               >
                 {lang === "zh"
-                  ? "📱 弹出扫码二维码（币安 / OKX / MetaMask 直接扫）"
-                  : "📱 Show WalletConnect QR Code"}
+                  ? "WalletConnect 手机钱包扫码连接"
+                  : "WalletConnect Mobile QR"}
               </button>
-            </div>
-
-            {/* Option 2: Desktop Browser Extension */}
-            <button
-              type="button"
-              onClick={connectInjectedWallet}
-              className="mt-3.5 w-full flex items-center justify-center gap-2 rounded-full liquid-btn-primary py-3 text-sm font-medium text-white"
-            >
-              <Wallet className="h-4 w-4" />
-              {lang === "zh"
-                ? "方式 2：连接电脑浏览器插件 (MetaMask / OKX)"
-                : "Option 2: Browser Extension (MetaMask / OKX)"}
-            </button>
-
-            {/* Option 3: Paste BSC Address (for Sellers to list quickly) */}
-            <div className="mt-4 rounded-2xl liquid-tile p-4">
-              <div className="text-xs font-semibold text-[#1d1d1f]">
-                {lang === "zh"
-                  ? "方式 3：卖家直接粘贴 BSC 收款地址（免装插件快速上架）"
-                  : "Option 3: Paste BSC Payout Address (Quick Seller Listing)"}
-              </div>
-              <div className="mt-2.5 flex gap-2">
-                <input
-                  type="text"
-                  placeholder="0x..."
-                  value={manualWalletInput}
-                  onChange={(e) => setManualWalletInput(e.target.value)}
-                  className="flex-1 rounded-full border border-black/[0.1] bg-white px-3.5 py-2 text-xs font-mono text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={connectManualAddress}
-                  className="rounded-full bg-[#1d1d1f] px-4 py-2 text-xs font-medium text-white hover:bg-black transition shrink-0"
-                >
-                  {lang === "zh" ? "绑定" : "Bind"}
-                </button>
-              </div>
             </div>
           </div>
         </div>
@@ -1779,105 +1641,39 @@ export default function MarketplaceApp() {
 
       {/* Seller Profile Modal */}
       {viewingSeller && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
-          <div className="w-full max-w-xl rounded-[32px] liquid-glass-strong p-7 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#1d1d1f] text-lg font-semibold text-white shadow-sm">
-                  {viewingSeller.sellerName.slice(0, 1).toUpperCase()}
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="text-lg font-semibold text-[#1d1d1f]">
-                      {viewingSeller.sellerName}
-                    </h3>
-                    {viewingSeller.verifiedSeller && (
-                      <BadgeCheck className="h-5 w-5 text-[#0071e3]" />
-                    )}
-                  </div>
-                  <p className="font-mono text-xs text-[#6e6e73]">
-                    {viewingSeller.sellerAddress}
-                  </p>
-                </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-7 shadow-2xl border border-black/10">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="font-editorial text-xl font-semibold text-[#141413] flex items-center gap-1.5">
+                  {viewingSeller.sellerName}
+                  {viewingSeller.verifiedSeller && (
+                    <BadgeCheck className="h-5 w-5 text-[#d97757]" />
+                  )}
+                </h3>
+                <p className="mt-1 font-mono text-xs text-[#8a8780]">
+                  {viewingSeller.sellerAddress}
+                </p>
               </div>
               <button
                 onClick={() => setViewingSeller(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+                className="rounded-lg p-1.5 text-[#8a8780] hover:bg-black/5"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            {/* Seller Trust Stats */}
-            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-2xl liquid-tile p-3.5 text-center">
-                <div className="text-lg font-semibold text-[#1d1d1f]">
-                  {viewingSeller.sellerDeals}
-                </div>
-                <div className="text-xs text-[#6e6e73]">
-                  {lang === "zh" ? "历史成交" : "Total Deals"}
-                </div>
+            <div className="mt-5 grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-xl bg-[#faf9f5] p-3 border border-black/[0.06]">
+                <div className="text-lg font-semibold">{viewingSeller.sellerDeals}</div>
+                <div className="text-xs text-[#8a8780]">{lang === "zh" ? "成交" : "Deals"}</div>
               </div>
-              <div className="rounded-2xl liquid-tile p-3.5 text-center">
-                <div className="text-lg font-semibold text-[#1d1d1f]">
-                  ★ {viewingSeller.sellerRating}
-                </div>
-                <div className="text-xs text-[#6e6e73]">
-                  {lang === "zh" ? "综合评分" : "Rating"}
-                </div>
+              <div className="rounded-xl bg-[#faf9f5] p-3 border border-black/[0.06]">
+                <div className="text-lg font-semibold">★ {viewingSeller.sellerRating}</div>
+                <div className="text-xs text-[#8a8780]">{lang === "zh" ? "评分" : "Rating"}</div>
               </div>
-              <div className="rounded-2xl liquid-tile p-3.5 text-center">
+              <div className="rounded-xl bg-[#faf9f5] p-3 border border-black/[0.06]">
                 <div className="text-lg font-semibold text-[#1b5e20]">0.0%</div>
-                <div className="text-xs text-[#6e6e73]">
-                  {lang === "zh" ? "争议率" : "Dispute Rate"}
-                </div>
-              </div>
-              <div className="rounded-2xl liquid-tile p-3.5 text-center">
-                <div className="text-lg font-semibold text-[#0071e3]">&lt; 5m</div>
-                <div className="text-xs text-[#6e6e73]">
-                  {lang === "zh" ? "平均发货" : "Avg Delivery"}
-                </div>
-              </div>
-            </div>
-
-            {/* Seller's Active Listings */}
-            <div className="mt-6">
-              <h4 className="mb-3 text-sm font-semibold text-[#1d1d1f]">
-                {lang === "zh" ? "该卖家当前在售账号" : "Active Listings by This Seller"}
-              </h4>
-              <div className="space-y-2.5">
-                {listings
-                  .filter((l) => l.sellerAddress === viewingSeller.sellerAddress)
-                  .map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl liquid-tile p-4"
-                    >
-                      <div>
-                        <div className="text-xs font-semibold text-[#6e6e73]">
-                          {item.tier} · {item.region} · {t.expiry}: {item.expiryDate}
-                        </div>
-                        <div className="mt-0.5 text-sm font-semibold text-[#1d1d1f]">
-                          {item.planName}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-base font-semibold text-[#1d1d1f]">
-                          {item.priceUsdt} USDT
-                        </span>
-                        <button
-                          onClick={() => {
-                            setViewingSeller(null);
-                            setBuyingListing(item);
-                            setAgreedRules(false);
-                          }}
-                          className="rounded-full liquid-btn-primary px-4 py-1.5 text-xs font-medium text-white"
-                        >
-                          {t.buyNow}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                <div className="text-xs text-[#8a8780]">{lang === "zh" ? "争议率" : "Disputes"}</div>
               </div>
             </div>
           </div>
@@ -1886,66 +1682,40 @@ export default function MarketplaceApp() {
 
       {/* Anti-Ban Guide Modal */}
       {showAntiBanGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
-          <div className="w-full max-w-lg rounded-[32px] liquid-glass-strong p-7">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-7 shadow-2xl border border-black/10">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
-                {lang === "zh" ? "Claude 防封登录保命指南" : "Claude Anti-Ban Login Guide"}
+              <h3 className="font-editorial text-xl font-semibold text-[#141413]">
+                {lang === "zh" ? "Claude 防封登录指南" : "Claude Anti-Ban Guide"}
               </h3>
               <button
                 onClick={() => setShowAntiBanGuide(false)}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#f5f5f7] text-[#6e6e73] hover:text-[#1d1d1f]"
+                className="rounded-lg p-1.5 text-[#8a8780] hover:bg-black/5"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div className="mt-5 space-y-3 text-xs leading-relaxed">
-              <div className="rounded-2xl bg-[#f5f5f7] p-4">
-                <div className="font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "1. 必须使用干净的静态住宅 IP / 独享节点" : "1. Use a Clean Static / Residential IP"}
-                </div>
-                <p className="mt-1 text-[#6e6e73]">
-                  {lang === "zh"
-                    ? "严禁使用万人骑的免费机场或公共代理登录 claude.ai，这是导致 90% 秒封的头号原因。"
-                    : "Never log in using shared public VPNs or cheap datacenter proxies—this causes 90% of instant bans."}
-                </p>
+            <div className="mt-4 space-y-3 text-sm text-[#5e5c57] leading-relaxed">
+              <div className="rounded-xl bg-[#faf9f5] p-3.5 border border-black/[0.06]">
+                <strong className="text-[#141413]">1. 使用干净静态住宅 IP：</strong>
+                严禁使用免费公共机场或万人共享节点登录 claude.ai。
               </div>
-              <div className="rounded-2xl bg-[#f5f5f7] p-4">
-                <div className="font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "2. 节点地区尽量与账号注册地一致" : "2. Match IP Region to Account"}
-                </div>
-                <p className="mt-1 text-[#6e6e73]">
-                  {lang === "zh"
-                    ? "美国号优先用美国节点，英国号用英国节点，切勿在短时间内跨国频繁切换 IP。"
-                    : "Use a US IP for US accounts and UK IP for UK accounts. Avoid switching countries rapidly."}
-                </p>
+              <div className="rounded-xl bg-[#faf9f5] p-3.5 border border-black/[0.06]">
+                <strong className="text-[#141413]">2. 匹配账号地区：</strong>
+                美国号用美国节点，英国号用英国节点，切勿频繁跨国切 IP。
               </div>
-              <div className="rounded-2xl bg-[#f5f5f7] p-4">
-                <div className="font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "3. 纯净浏览器环境 + 开启首登录屏" : "3. Clean Browser + First-Login Video"}
-                </div>
-                <p className="mt-1 text-[#6e6e73]">
-                  {lang === "zh"
-                    ? "建议新建 Chrome Profile 登录，避免残留之前被封号的 Cookie。查看密码前务必开启一镜到底录屏。"
-                    : "Use a fresh Chrome profile to avoid banned cookies. Always record an uncut video first."}
-                </p>
+              <div className="rounded-xl bg-[#faf9f5] p-3.5 border border-black/[0.06]">
+                <strong className="text-[#141413]">3. 纯净浏览器 + 首登录屏：</strong>
+                新建独立 Chrome Profile，查看账密前务必开启一镜到底录屏。
               </div>
-              <div className="rounded-2xl bg-[#f5f5f7] p-4">
-                <div className="font-semibold text-[#1d1d1f]">
-                  {lang === "zh" ? "4. 首日温和养号，拿到原邮立刻改密" : "4. Warm Up Gently & Change Passwords"}
-                </div>
-                <p className="mt-1 text-[#6e6e73]">
-                  {lang === "zh"
-                    ? "登录后先正常对话几轮，带原邮的账号确认无误后请第一时间修改邮箱与 Claude 密码。"
-                    : "Start with normal chats on day 1. Immediately change both email and Claude passwords once verified."}
-                </p>
+              <div className="rounded-xl bg-[#faf9f5] p-3.5 border border-black/[0.06]">
+                <strong className="text-[#141413]">4. 拿到原邮立刻改密：</strong>
+                验证无误后第一时间修改原邮箱与 Claude 密码。
               </div>
             </div>
-
             <button
               onClick={() => setShowAntiBanGuide(false)}
-              className="mt-6 w-full rounded-full bg-[#0071e3] py-2.5 text-xs font-medium text-white hover:bg-[#0077ed] transition"
+              className="mt-5 w-full rounded-lg btn-ink py-2.5 text-sm font-medium"
             >
               {lang === "zh" ? "我知道了" : "Got It"}
             </button>
@@ -1953,127 +1723,109 @@ export default function MarketplaceApp() {
         </div>
       )}
 
-      {/* Buy Escrow Modal (Dual Channel: Direct Platform Wallet + On-Chain Smart Contract) */}
+      {/* Dual-Channel Buy Modal */}
       {buyingListing && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
-          <div className="w-full max-w-lg rounded-[32px] liquid-glass-strong p-7 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-7 shadow-2xl border border-black/10 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+              <h3 className="font-editorial text-xl font-semibold text-[#141413]">
                 {t.modalTitle}
               </h3>
               <button
                 onClick={() => setBuyingListing(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+                className="rounded-lg p-1.5 text-[#8a8780] hover:bg-black/5"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-4 rounded-2xl bg-[#f5f5f7] p-4 text-xs">
-              <div className="flex justify-between font-semibold text-[#1d1d1f] text-sm">
+            <div className="mt-4 rounded-xl bg-[#faf9f5] p-4 border border-black/[0.07]">
+              <div className="flex justify-between font-semibold text-[#141413]">
                 <span>{buyingListing.planName}</span>
-                <span className="text-[#0071e3]">{buyingListing.priceUsdt} USDT</span>
+                <span className="text-[#d97757]">{buyingListing.priceUsdt} USDT</span>
               </div>
-              <div className="mt-1 text-[#6e6e73]">
+              <div className="mt-1 text-xs text-[#8a8780]">
                 Seller: {buyingListing.sellerName} ({shortAddr(buyingListing.sellerAddress)})
               </div>
             </div>
 
-            {/* Payment Method Switcher */}
-            <div className="mt-4 grid grid-cols-2 gap-2 rounded-full bg-[#e8e8ed] p-1">
-              <button
-                type="button"
-                onClick={() => setPayMethod("direct")}
-                className={`rounded-full py-2 text-xs font-semibold transition ${
-                  payMethod === "direct"
-                    ? "bg-white text-[#1d1d1f] shadow-sm"
-                    : "text-[#6e6e73] hover:text-[#1d1d1f]"
-                }`}
-              >
-                {lang === "zh" ? "交易所直转担保（免插件）" : "Direct Transfer (No Extension)"}
-              </button>
+            {/* Method Switcher */}
+            <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl bg-[#f2efe9] p-1">
               <button
                 type="button"
                 onClick={() => setPayMethod("contract")}
-                className={`rounded-full py-2 text-xs font-semibold transition ${
+                className={`rounded-lg py-2 text-xs font-semibold transition ${
                   payMethod === "contract"
-                    ? "bg-white text-[#1d1d1f] shadow-sm"
-                    : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                    ? "bg-white text-[#141413] shadow-sm"
+                    : "text-[#5e5c57] hover:text-[#141413]"
                 }`}
               >
-                {lang === "zh" ? "智能合约自动锁 U" : "Smart Contract Escrow"}
+                {lang === "zh" ? "智能合约锁 U（推荐 · 0 托管）" : "Smart Contract (0% Custody)"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayMethod("direct")}
+                className={`rounded-lg py-2 text-xs font-semibold transition ${
+                  payMethod === "direct"
+                    ? "bg-white text-[#141413] shadow-sm"
+                    : "text-[#5e5c57] hover:text-[#141413]"
+                }`}
+              >
+                {lang === "zh" ? "交易所直转 BSC（链上自动核验）" : "Direct BSC Transfer"}
               </button>
             </div>
 
             {payMethod === "direct" && (
-              <div className="mt-4 rounded-2xl liquid-tile p-4 space-y-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#1d1d1f]">
-                    {lang === "zh"
-                      ? "平台 BSC (BEP20) 担保收款地址："
-                      : "Platform BSC (BEP20) Escrow Address:"}
-                  </span>
-                  <span className="rounded-full bg-[#e8f5e9] px-2.5 py-0.5 text-[11px] font-semibold text-[#1b5e20]">
-                    BEP20 · 0 手续费
-                  </span>
+              <div className="mt-4 rounded-xl border border-black/10 bg-[#faf9f5] p-4 space-y-3 text-xs">
+                <div className="font-semibold text-[#141413]">
+                  {lang === "zh"
+                    ? `请从币安/欧易向以下 BSC (BEP20) 地址转入 ${buyingListing.priceUsdt} USDT：`
+                    : `Transfer ${buyingListing.priceUsdt} USDT (BEP20) to:`}
                 </div>
-
-                <div className="flex items-center gap-3">
-                  <div className="rounded-xl bg-white p-2 border border-black/[0.06] shrink-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${PLATFORM_BSC_WALLET}`}
-                      alt="BSC Escrow QR"
-                      width={96}
-                      height={96}
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0 space-y-2">
-                    <div className="rounded-xl bg-white px-3 py-2 font-mono text-[11px] break-all text-[#1d1d1f] border border-black/[0.06]">
-                      {PLATFORM_BSC_WALLET}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(PLATFORM_BSC_WALLET);
-                        showToast(lang === "zh" ? "已复制平台 BSC 收款地址" : "Escrow address copied");
-                      }}
-                      className="rounded-full bg-[#1d1d1f] px-3.5 py-1 text-[11px] font-medium text-white hover:bg-black transition"
-                    >
-                      {lang === "zh" ? "📋 一键复制地址" : "📋 Copy Address"}
-                    </button>
-                  </div>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 rounded-lg bg-white border border-black/10 px-3 py-2 font-mono text-[11px] break-all">
+                    {PLATFORM_BSC_WALLET}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(PLATFORM_BSC_WALLET);
+                      showToast(lang === "zh" ? "已复制地址" : "Copied");
+                    }}
+                    className="rounded-lg btn-ink px-3 py-2 text-white shrink-0"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-
                 <div>
-                  <label className="mb-1 block font-medium text-[#515154]">
+                  <label className="mb-1 block text-[#5e5c57]">
                     {lang === "zh"
-                      ? `请从币安/欧易提 ${buyingListing.priceUsdt} USDT (BEP20) 到上述地址，并填写转账哈希/单号：`
-                      : `Transfer ${buyingListing.priceUsdt} USDT (BEP20) and paste TxHash:`}
+                      ? "粘贴完整 66 位 BSC 交易哈希（后端自动链上核验，假哈希无效）："
+                      : "Paste full 66-char BSC TxHash (verified on-chain):"}
                   </label>
                   <input
                     type="text"
-                    placeholder={lang === "zh" ? "粘贴 TxHash 或转账后 6 位..." : "Paste TxHash..."}
+                    placeholder="0x..."
                     value={directTxHash}
                     onChange={(e) => setDirectTxHash(e.target.value)}
-                    className="w-full rounded-xl border border-black/[0.1] bg-white px-3.5 py-2 text-xs font-mono text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                    className="w-full rounded-lg border border-black/15 bg-white px-3 py-2 font-mono text-xs focus:border-[#d97757] focus:outline-none"
                   />
                 </div>
               </div>
             )}
 
-            <div className="mt-4 space-y-2 rounded-2xl bg-[#fff8ef] border border-[#ff9500]/20 p-4 text-xs leading-relaxed text-[#7c4a00]">
+            <div className="mt-4 space-y-1.5 rounded-xl bg-[#fff8f5] border border-[#d97757]/25 p-4 text-xs leading-relaxed text-[#7c3f26]">
               <p>{t.rule1}</p>
               <p>{t.rule2}</p>
               <p>{t.rule3}</p>
             </div>
 
-            <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-xs text-[#1d1d1f]">
+            <label className="mt-4 flex cursor-pointer items-center gap-2 text-xs text-[#141413]">
               <input
                 type="checkbox"
                 checked={agreedRules}
                 onChange={(e) => setAgreedRules(e.target.checked)}
-                className="h-4 w-4 rounded accent-[#0071e3]"
+                className="h-4 w-4 rounded accent-[#d97757]"
               />
               <span>
                 {lang === "zh"
@@ -2082,29 +1834,27 @@ export default function MarketplaceApp() {
               </span>
             </label>
 
-            <div className="mt-6 flex gap-2.5">
+            <div className="mt-5 flex gap-2.5">
               <button
                 onClick={() => setBuyingListing(null)}
-                className="flex-1 rounded-full bg-[#f5f5f7] py-2.5 text-xs font-medium text-[#1d1d1f] hover:bg-[#e8e8ed] transition"
+                className="flex-1 rounded-lg border border-black/15 bg-white py-2.5 text-sm font-medium text-[#141413] hover:bg-[#f2efe9]"
               >
                 {t.cancel}
               </button>
               <button
                 disabled={!agreedRules || txPending}
-                onClick={
-                  payMethod === "direct" ? handleDirectTransferOrder : handleCreateOrder
-                }
-                className="flex-1 rounded-full liquid-btn-primary py-2.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
+                onClick={payMethod === "contract" ? handleContractOrder : handleDirectOrder}
+                className="flex-1 rounded-lg btn-terracotta py-2.5 text-sm font-medium disabled:opacity-40"
               >
                 {txPending
                   ? lang === "zh"
-                    ? "提交确认中..."
-                    : "Confirming..."
-                  : payMethod === "direct"
-                    ? lang === "zh"
-                      ? "我已转 U，提交担保订单"
-                      : "I've Paid, Submit Order"
-                    : t.lockUsdt}
+                    ? "链上核验中..."
+                    : "Verifying..."
+                  : payMethod === "contract"
+                    ? t.lockUsdt
+                    : lang === "zh"
+                      ? "链上核验并创建订单"
+                      : "Verify & Create Order"}
               </button>
             </div>
           </div>
