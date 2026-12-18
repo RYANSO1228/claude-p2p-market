@@ -83,6 +83,8 @@ export default function MarketplaceApp() {
 
   // Modal states
   const [buyingListing, setBuyingListing] = useState<Listing | null>(null);
+  const [payMethod, setPayMethod] = useState<"contract" | "direct">("direct");
+  const [directTxHash, setDirectTxHash] = useState("");
   const [agreedRules, setAgreedRules] = useState(false);
   const [txPending, setTxPending] = useState(false);
   const [showAntiBanGuide, setShowAntiBanGuide] = useState(false);
@@ -208,6 +210,66 @@ export default function MarketplaceApp() {
       item.sellerName.toLowerCase().includes(q);
     return matchTier && matchQuery;
   });
+
+  const PLATFORM_BSC_WALLET =
+    process.env.NEXT_PUBLIC_PLATFORM_BSC_WALLET ||
+    "0xd770d68447df342b9e533512f47acd2023e147a3";
+
+  const handleDirectTransferOrder = async () => {
+    if (!buyingListing || !agreedRules || txPending) return;
+    const hash = directTxHash.trim();
+    if (hash.length < 6) {
+      showToast(
+        lang === "zh"
+          ? "请先填写你的 USDT 转账哈希（或交易单号后 6 位）"
+          : "Please enter your USDT transfer TxHash (at least 6 chars)"
+      );
+      return;
+    }
+
+    setTxPending(true);
+    try {
+      const buyerId = user?.email || walletAddress || "Direct_Buyer";
+      let createdOrder: EscrowOrder | null = null;
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          listing: buyingListing,
+          buyerAddress: buyerId,
+          txHash: `DIRECT-BSC:${hash}`,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        createdOrder = data.order;
+      }
+
+      const newOrder: EscrowOrder = createdOrder || {
+        id: orders.length + 1,
+        listing: buyingListing,
+        buyerAddress: buyerId,
+        amountUsdt: buyingListing.priceUsdt,
+        status: "Funded",
+        createdAt: new Date().toISOString(),
+        txHash: `DIRECT-BSC:${hash}`,
+      };
+      setOrders([newOrder, ...orders]);
+      setBuyingListing(null);
+      setAgreedRules(false);
+      setDirectTxHash("");
+      setActiveTab("orders");
+      showToast(
+        lang === "zh"
+          ? `✅ 直转担保订单已提交！平台核对到账后将立刻通知卖家发货。`
+          : `✅ Direct escrow order submitted! Seller will deliver once verified.`
+      );
+    } catch {
+      showToast(lang === "zh" ? "提交失败，请重试" : "Submission failed, please retry");
+    } finally {
+      setTxPending(false);
+    }
+  };
 
   const handleCreateOrder = async () => {
     if (!buyingListing || !agreedRules || txPending) return;
@@ -1889,22 +1951,114 @@ export default function MarketplaceApp() {
         </div>
       )}
 
-      {/* Buy Escrow Modal */}
+      {/* Buy Escrow Modal (Dual Channel: Direct Platform Wallet + On-Chain Smart Contract) */}
       {buyingListing && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md">
-          <div className="w-full max-w-md rounded-[32px] liquid-glass-strong p-7">
-            <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
-              {t.modalTitle}
-            </h3>
+          <div className="w-full max-w-lg rounded-[32px] liquid-glass-strong p-7 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+                {t.modalTitle}
+              </h3>
+              <button
+                onClick={() => setBuyingListing(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-[#6e6e73] hover:text-[#1d1d1f]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
             <div className="mt-4 rounded-2xl bg-[#f5f5f7] p-4 text-xs">
-              <div className="flex justify-between font-semibold text-[#1d1d1f]">
+              <div className="flex justify-between font-semibold text-[#1d1d1f] text-sm">
                 <span>{buyingListing.planName}</span>
-                <span>{buyingListing.priceUsdt} USDT</span>
+                <span className="text-[#0071e3]">{buyingListing.priceUsdt} USDT</span>
               </div>
               <div className="mt-1 text-[#6e6e73]">
-                Seller: {buyingListing.sellerName} ({buyingListing.sellerAddress})
+                Seller: {buyingListing.sellerName} ({shortAddr(buyingListing.sellerAddress)})
               </div>
             </div>
+
+            {/* Payment Method Switcher */}
+            <div className="mt-4 grid grid-cols-2 gap-2 rounded-full bg-[#e8e8ed] p-1">
+              <button
+                type="button"
+                onClick={() => setPayMethod("direct")}
+                className={`rounded-full py-2 text-xs font-semibold transition ${
+                  payMethod === "direct"
+                    ? "bg-white text-[#1d1d1f] shadow-sm"
+                    : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                }`}
+              >
+                {lang === "zh" ? "交易所直转担保（免插件）" : "Direct Transfer (No Extension)"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayMethod("contract")}
+                className={`rounded-full py-2 text-xs font-semibold transition ${
+                  payMethod === "contract"
+                    ? "bg-white text-[#1d1d1f] shadow-sm"
+                    : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                }`}
+              >
+                {lang === "zh" ? "智能合约自动锁 U" : "Smart Contract Escrow"}
+              </button>
+            </div>
+
+            {payMethod === "direct" && (
+              <div className="mt-4 rounded-2xl liquid-tile p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#1d1d1f]">
+                    {lang === "zh"
+                      ? "平台 BSC (BEP20) 担保收款地址："
+                      : "Platform BSC (BEP20) Escrow Address:"}
+                  </span>
+                  <span className="rounded-full bg-[#e8f5e9] px-2.5 py-0.5 text-[11px] font-semibold text-[#1b5e20]">
+                    BEP20 · 0 手续费
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-white p-2 border border-black/[0.06] shrink-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${PLATFORM_BSC_WALLET}`}
+                      alt="BSC Escrow QR"
+                      width={96}
+                      height={96}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="rounded-xl bg-white px-3 py-2 font-mono text-[11px] break-all text-[#1d1d1f] border border-black/[0.06]">
+                      {PLATFORM_BSC_WALLET}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(PLATFORM_BSC_WALLET);
+                        showToast(lang === "zh" ? "已复制平台 BSC 收款地址" : "Escrow address copied");
+                      }}
+                      className="rounded-full bg-[#1d1d1f] px-3.5 py-1 text-[11px] font-medium text-white hover:bg-black transition"
+                    >
+                      {lang === "zh" ? "📋 一键复制地址" : "📋 Copy Address"}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-medium text-[#515154]">
+                    {lang === "zh"
+                      ? `请从币安/欧易提 ${buyingListing.priceUsdt} USDT (BEP20) 到上述地址，并填写转账哈希/单号：`
+                      : `Transfer ${buyingListing.priceUsdt} USDT (BEP20) and paste TxHash:`}
+                  </label>
+                  <input
+                    type="text"
+                    placeholder={lang === "zh" ? "粘贴 TxHash 或转账后 6 位..." : "Paste TxHash..."}
+                    value={directTxHash}
+                    onChange={(e) => setDirectTxHash(e.target.value)}
+                    className="w-full rounded-xl border border-black/[0.1] bg-white px-3.5 py-2 text-xs font-mono text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="mt-4 space-y-2 rounded-2xl bg-[#fff8ef] border border-[#ff9500]/20 p-4 text-xs leading-relaxed text-[#7c4a00]">
               <p>{t.rule1}</p>
@@ -1921,8 +2075,8 @@ export default function MarketplaceApp() {
               />
               <span>
                 {lang === "zh"
-                  ? "我已阅读并同意以上 3 条智能合约担保与录屏仲裁规则"
-                  : "I agree to the 3 smart contract & video arbitration rules"}
+                  ? "我已阅读并同意以上 3 条担保与录屏仲裁规则"
+                  : "I agree to the 3 escrow & video arbitration rules"}
               </span>
             </label>
 
@@ -1935,14 +2089,20 @@ export default function MarketplaceApp() {
               </button>
               <button
                 disabled={!agreedRules || txPending}
-                onClick={handleCreateOrder}
-                className="flex-1 rounded-full bg-[#0071e3] py-2.5 text-xs font-medium text-white transition hover:bg-[#0077ed] disabled:cursor-not-allowed disabled:opacity-40"
+                onClick={
+                  payMethod === "direct" ? handleDirectTransferOrder : handleCreateOrder
+                }
+                className="flex-1 rounded-full liquid-btn-primary py-2.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {txPending
                   ? lang === "zh"
-                    ? "链上确认中..."
+                    ? "提交确认中..."
                     : "Confirming..."
-                  : t.lockUsdt}
+                  : payMethod === "direct"
+                    ? lang === "zh"
+                      ? "我已转 U，提交担保订单"
+                      : "I've Paid, Submit Order"
+                    : t.lockUsdt}
               </button>
             </div>
           </div>
